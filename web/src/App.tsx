@@ -42,9 +42,9 @@ type Page = "overview" | "servers" | "settings" | "discord" | "logs";
 type FormInput = z.input<typeof serverConfigSchema>;
 
 const nav: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: "overview", label: "VisÃ£o geral", icon: LayoutDashboard },
+  { id: "overview", label: "Visão geral", icon: LayoutDashboard },
   { id: "servers", label: "Servidores", icon: Server },
-  { id: "settings", label: "ConfiguraÃ§Ãµes", icon: Settings2 },
+  { id: "settings", label: "Configurações", icon: Settings2 },
   { id: "discord", label: "Discord", icon: Gamepad2 },
   { id: "logs", label: "Logs e auditoria", icon: FileClock },
 ];
@@ -92,7 +92,7 @@ function LoginScreen({ onLogin }: { onLogin: () => Promise<void> }) {
       await login(token);
       await onLogin();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "NÃ£o foi possÃ­vel entrar.");
+      setError(reason instanceof Error ? reason.message : "Não foi possível entrar.");
     } finally {
       setBusy(false);
     }
@@ -103,9 +103,9 @@ function LoginScreen({ onLogin }: { onLogin: () => Promise<void> }) {
         <div className="brand-mark large">
           <Server size={23} />
         </div>
-        <p className="eyebrow">ADMINISTRAÃ‡ÃƒO LOCAL</p>
+        <p className="eyebrow">ADMINISTRAÇÃO LOCAL</p>
         <h1>Bem-vindo ao ServerDock</h1>
-        <p className="muted">Acesse o painel com o token administrativo exibido no primeiro inÃ­cio do aplicativo.</p>
+        <p className="muted">Acesse o painel com o token administrativo exibido no primeiro início do aplicativo.</p>
         <form onSubmit={(event) => void submit(event)} className="stack gap-16">
           <label className="field-label">
             Token local
@@ -120,12 +120,12 @@ function LoginScreen({ onLogin }: { onLogin: () => Promise<void> }) {
           </label>
           {error && <div className="inline-error">{error}</div>}
           <Button variant="primary" disabled={busy || token.length < 32}>
-            {busy ? "Validandoâ€¦" : "Entrar no painel"}
+            {busy ? "Validando…" : "Entrar no painel"}
             <ArrowUpRight size={16} />
           </Button>
         </form>
         <div className="secure-note">
-          <ShieldCheck size={16} /> Este painel aceita conexÃµes apenas deste computador.
+          <ShieldCheck size={16} /> Este painel aceita conexões apenas deste computador.
         </div>
       </div>
     </main>
@@ -196,7 +196,7 @@ function ServerCard({
         <div className="server-name-wrap">
           <h3>{server.name}</h3>
           <p>
-            {server.game} <span>Â·</span> {server.adapter === "project-zomboid" ? "Project Zomboid" : "GenÃ©rico"}
+            {server.game} <span>·</span> {server.adapter === "project-zomboid" ? "Project Zomboid" : "Genérico"}
           </p>
         </div>
         <span className={statusClass(server.state)}>
@@ -206,10 +206,10 @@ function ServerCard({
       </div>
       <div className="server-details">
         <div>
-          <span>ConexÃ£o</span>
+          <span>Conexão</span>
           <strong>
             {server.publicHost ?? server.host}
-            {server.gamePort ? `:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : " Â· nÃ£o definida"}
+            {server.gamePort ? `:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : " · não definida"}
           </strong>
         </div>
         <div>
@@ -217,21 +217,21 @@ function ServerCard({
           <strong>{formatMb(server.estimatedRamMb)}</strong>
           {server.startResources && (
             <small>
-              {formatMb(server.startResources.freeMemoryMb)} livres Â·{" "}
-              {formatMb(server.startResources.reservedForStartupMb)} em inicializaÃ§Ãµes Â· mÃ­nimo livre{" "}
+              {formatMb(server.startResources.freeMemoryMb)} livres ·{" "}
+              {formatMb(server.startResources.reservedForStartupMb)} em inicializações · mínimo livre{" "}
               {formatMb(server.startResources.minimumFreeMemoryMb)}
             </small>
           )}
         </div>
         <div>
           <span>Processo</span>
-          <strong>{server.managed ? "Gerenciado" : "NÃ£o vinculado"}</strong>
+          <strong>{server.managed ? "Gerenciado" : "Não vinculado"}</strong>
         </div>
       </div>
       {server.maintenance.enabled && (
         <div className="maintenance-banner">
-          <ShieldCheck size={14} /> ManutenÃ§Ã£o
-          {server.maintenance.reason ? ` Â· ${server.maintenance.reason}` : " ativa"}
+          <ShieldCheck size={14} /> Manutenção
+          {server.maintenance.reason ? ` · ${server.maintenance.reason}` : " ativa"}
         </div>
       )}
       <div className="server-card-footer">
@@ -267,7 +267,7 @@ function ServerCard({
         disabled={server.managed || !["OFFLINE", "MAINTENANCE"].includes(server.state)}
         onClick={() => onMaintenance(server)}
       >
-        {server.maintenance.enabled ? "Sair da manutenÃ§Ã£o" : "Configurar manutenÃ§Ã£o"}
+        {server.maintenance.enabled ? "Sair da manutenção" : "Configurar manutenção"}
         <ChevronRight size={14} />
       </button>
     </article>
@@ -329,11 +329,11 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
     try {
       const parsed = schema.safeParse(JSON.parse(raw));
       if (!parsed.success)
-        throw new Error(kind === "args" ? "Use um array JSON de argumentos." : "Use um objeto JSON de variÃ¡veis.");
+        throw new Error(kind === "args" ? "Use um array JSON de argumentos." : "Use um objeto JSON de variáveis.");
       form.setValue(kind, parsed.data as never, { shouldValidate: true, shouldDirty: true });
       form.clearErrors(kind);
     } catch (error) {
-      form.setError(kind, { type: "validate", message: error instanceof Error ? error.message : "JSON invÃ¡lido." });
+      form.setError(kind, { type: "validate", message: error instanceof Error ? error.message : "JSON inválido." });
     }
   };
 
@@ -345,7 +345,7 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
       await api.saveServer(server?.id, review);
       onSaved();
     } catch (error) {
-      form.setError("root", { message: error instanceof Error ? error.message : "NÃ£o foi possÃ­vel salvar." });
+      form.setError("root", { message: error instanceof Error ? error.message : "Não foi possível salvar." });
       setReview(undefined);
     } finally {
       setSaving(false);
@@ -381,7 +381,7 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
       <section className="form-modal" role="dialog" aria-modal="true" aria-labelledby="form-title">
         <div className="modal-head">
           <div>
-            <p className="eyebrow">CONFIGURAÃ‡ÃƒO DO SERVIDOR</p>
+            <p className="eyebrow">CONFIGURAÇÃO DO SERVIDOR</p>
             <h2 id="form-title">{server ? "Editar servidor" : "Adicionar servidor"}</h2>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Fechar">
@@ -394,8 +394,8 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
               <div className="section-title">
                 <span>01</span>
                 <div>
-                  <h3>Identidade e inicializaÃ§Ã£o</h3>
-                  <p>Dados usados para identificar e iniciar esta instÃ¢ncia.</p>
+                  <h3>Identidade e inicialização</h3>
+                  <p>Dados usados para identificar e iniciar esta instância.</p>
                 </div>
               </div>
               <div className="form-grid">
@@ -405,7 +405,7 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                   "ID local",
                   "text",
                   server
-                    ? "O ID Ã© mantido para preservar o histÃ³rico."
+                    ? "O ID é mantido para preservar o histórico."
                     : "Sugerido automaticamente; pode ser ajustado.",
                 )}
                 <label className="field-label">
@@ -424,7 +424,7 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                         }),
                     })}
                   >
-                    <option value="generic">GenÃ©rico</option>
+                    <option value="generic">Genérico</option>
                     <option value="project-zomboid">Project Zomboid</option>
                   </select>
                   {fieldError("adapter") && <small className="field-error">{fieldError("adapter")}</small>}
@@ -432,22 +432,22 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                 <div className="span-2">
                   {input(
                     "executablePath",
-                    "ExecutÃ¡vel ou script",
+                    "Executável ou script",
                     "text",
-                    "O caminho serÃ¡ validado no computador e dentro das pastas autorizadas.",
+                    "O caminho será validado no computador e dentro das pastas autorizadas.",
                   )}
                 </div>
                 <div className="span-2">
                   {input(
                     "workingDirectory",
-                    "DiretÃ³rio de trabalho",
+                    "Diretório de trabalho",
                     "text",
-                    "Por padrÃ£o, sugerimos a pasta do executÃ¡vel.",
+                    "Por padrão, sugerimos a pasta do executável.",
                   )}
                 </div>
                 <div className="span-2">
                   <label className="field-label">
-                    DescriÃ§Ã£o
+                    Descrição
                     <textarea rows={2} {...form.register("description")} />
                     {fieldError("description") && <small className="field-error">{fieldError("description")}</small>}
                   </label>
@@ -458,35 +458,35 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
               <div className="section-title">
                 <span>02</span>
                 <div>
-                  <h3>ConexÃ£o e recursos</h3>
-                  <p>EndereÃ§o e limites usados na operaÃ§Ã£o local.</p>
+                  <h3>Conexão e recursos</h3>
+                  <p>Endereço e limites usados na operação local.</p>
                 </div>
               </div>
               <div className="form-grid">
                 {input("host", "Host local")}
-                {input("publicHost", "EndereÃ§o pÃºblico (opcional)")}
+                {input("publicHost", "Endereço público (opcional)")}
                 {input(
                   "gamePort",
-                  `Porta de conexÃ£o dos jogadores (${currentGameProtocol.toUpperCase()}) (opcional)`,
+                  `Porta de conexão dos jogadores (${currentGameProtocol.toUpperCase()}) (opcional)`,
                   "number",
                 )}
                 <label className="field-label">
-                  Protocolo de conexÃ£o do jogo
+                  Protocolo de conexão do jogo
                   <select {...form.register("gameProtocol")}>
                     <option value="tcp">TCP</option>
                     <option value="udp">UDP</option>
                   </select>
                   <small>
                     {currentAdapter === "project-zomboid"
-                      ? "Project Zomboid usa UDP por padrÃ£o; vocÃª pode alterar para TCP se sua configuraÃ§Ã£o exigir."
-                      : "Escolha TCP ou UDP conforme o protocolo usado para conexÃµes dos jogadores."}
+                      ? "Project Zomboid usa UDP por padrão; você pode alterar para TCP se sua configuração exigir."
+                      : "Escolha TCP ou UDP conforme o protocolo usado para conexões dos jogadores."}
                   </small>
                 </label>
                 {input(
                   "monitoringPort",
                   "Porta TCP de monitoramento (opcional)",
                   "number",
-                  "Verifica o serviÃ§o depois que o processo desta instÃ¢ncia Ã© identificado.",
+                  "Verifica o serviço depois que o processo desta instância é identificado.",
                 )}
                 {input("maxPlayers", "Limite de jogadores", "number")}
                 {input("estimatedRamMb", "RAM estimada (MB)", "number")}
@@ -499,35 +499,35 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
               <div className="section-title">
                 <span>03</span>
                 <div>
-                  <h3>Encerramento e automaÃ§Ã£o</h3>
-                  <p>Ative apenas os mÃ©todos configurados pelo jogo.</p>
+                  <h3>Encerramento e automação</h3>
+                  <p>Ative apenas os métodos configurados pelo jogo.</p>
                 </div>
               </div>
               <div className="form-grid">
-                {input("shutdownInput", "Comando stdin genÃ©rico (opcional)")}
+                {input("shutdownInput", "Comando stdin genérico (opcional)")}
                 {input("shutdownTimeoutSeconds", "Timeout de encerramento (s)", "number")}
                 {input(
                   "autoShutdownAfterMinutes",
-                  "Desligar sem jogadores apÃ³s (min)",
+                  "Desligar sem jogadores após (min)",
                   "number",
                   "Requer RCON PZ ativo e configurado.",
                 )}
                 {input("shutdownWarningMinutes", "Aviso antes de desligar (min)", "number")}
-                {input("startupGraceMinutes", "CarÃªncia apÃ³s iniciar (min)", "number")}
-                {input("startupTimeoutSeconds", "Timeout de inicializaÃ§Ã£o (s)", "number")}
+                {input("startupGraceMinutes", "Carência após iniciar (min)", "number")}
+                {input("startupTimeoutSeconds", "Timeout de inicialização (s)", "number")}
               </div>
             </section>
             <section className="form-section">
               <div className="section-title">
                 <span>04</span>
                 <div>
-                  <h3>ReferÃªncias locais</h3>
-                  <p>Informe nomes de variÃ¡veis, nunca os valores secretos.</p>
+                  <h3>Referências locais</h3>
+                  <p>Informe nomes de variáveis, nunca os valores secretos.</p>
                 </div>
               </div>
               <div className="form-grid">
                 {input("rconPort", "Porta administrativa RCON TCP (opcional)", "number")}
-                {input("rconPasswordEnv", "Nome da variÃ¡vel de senha RCON")}
+                {input("rconPasswordEnv", "Nome da variável de senha RCON")}
                 <div className="span-2">
                   <label className="field-label">
                     Argumentos JSON
@@ -575,7 +575,7 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
         ) : (
           <div className="review-pane">
             <p className="muted">
-              Confira os valores antes de gravar. Nenhum processo do jogo serÃ¡ iniciado nesta etapa.
+              Confira os valores antes de gravar. Nenhum processo do jogo será iniciado nesta etapa.
             </p>
             <div className="review-grid">
               {Object.entries(review).map(([key, value]) => (
@@ -585,7 +585,7 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                     {Array.isArray(value) || typeof value === "object"
                       ? JSON.stringify(value)
                       : value === undefined
-                        ? "â€”"
+                        ? "—"
                         : String(value)}
                   </strong>
                 </div>
@@ -596,7 +596,7 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
               <Button onClick={() => setReview(undefined)}>Voltar e editar</Button>
               <Button variant="primary" disabled={saving} onClick={() => void save()}>
                 <Check size={16} />
-                {saving ? "Salvandoâ€¦" : "Confirmar e salvar"}
+                {saving ? "Salvando…" : "Confirmar e salvar"}
               </Button>
             </div>
           </div>
@@ -676,7 +676,7 @@ function App() {
     try {
       await api.serverAction(id, action);
       await refresh();
-      showToast(`AÃ§Ã£o de ${actionName} solicitada.`);
+      showToast(`Ação de ${actionName} solicitada.`);
     } catch (error) {
       showToast(error, true);
     } finally {
@@ -684,7 +684,7 @@ function App() {
     }
   };
   const removeServer = async (server: ServerItem) => {
-    if (!window.confirm(`Remover o cadastro â€œ${server.name}â€? O processo do jogo nÃ£o serÃ¡ encerrado.`)) return;
+    if (!window.confirm(`Remover o cadastro “${server.name}”? O processo do jogo não será encerrado.`)) return;
     try {
       await api.removeServer(server.id);
       await refresh();
@@ -695,12 +695,12 @@ function App() {
   };
   const maintenance = async (server: ServerItem) => {
     const enabled = !server.maintenance.enabled;
-    const reason = enabled ? window.prompt("Motivo opcional da manutenÃ§Ã£o", server.maintenance.reason) : "";
+    const reason = enabled ? window.prompt("Motivo opcional da manutenção", server.maintenance.reason) : "";
     if (enabled && reason === null) return;
     try {
       await api.setMaintenance(server.id, enabled, reason ?? "");
       await refresh();
-      showToast(enabled ? "Modo de manutenÃ§Ã£o ativado." : "Modo de manutenÃ§Ã£o encerrado.");
+      showToast(enabled ? "Modo de manutenção ativado." : "Modo de manutenção encerrado.");
     } catch (error) {
       showToast(error, true);
     }
@@ -712,7 +712,7 @@ function App() {
         name: server.name,
         value:
           result.players === null
-            ? "Consulta indisponÃ­vel. Falha nÃ£o serÃ¡ interpretada como zero jogadores."
+            ? "Consulta indisponível. Falha não será interpretada como zero jogadores."
             : result.players.length
               ? result.players.join("\n")
               : "Nenhum jogador conectado.",
@@ -725,7 +725,7 @@ function App() {
     try {
       const result = await api.root(action, path);
       setSettings((current) => (current ? { ...current, allowedRoots: result.allowedRoots } : current));
-      showToast(action === "add" ? "DiretÃ³rio autorizado." : "DiretÃ³rio removido.");
+      showToast(action === "add" ? "Diretório autorizado." : "Diretório removido.");
       return true;
     } catch (error) {
       showToast(error, true);
@@ -737,7 +737,7 @@ function App() {
     return (
       <div className="loading-screen">
         <div className="spinner" />
-        <span>Conectando ao ServerDockâ€¦</span>
+        <span>Conectando ao ServerDock…</span>
       </div>
     );
   if (!authenticated) return <LoginScreen onLogin={afterLogin} />;
@@ -747,9 +747,7 @@ function App() {
 
   return (
     <div className="app-shell">
-      {mobileNav && (
-        <button className="nav-scrim" aria-label="Fechar navegaÃ§Ã£o" onClick={() => setMobileNav(false)} />
-      )}
+      {mobileNav && <button className="nav-scrim" aria-label="Fechar navegação" onClick={() => setMobileNav(false)} />}
       <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-mark">
@@ -789,8 +787,8 @@ function App() {
               <ShieldCheck size={17} />
             </span>
             <div>
-              <strong>ConexÃ£o privada</strong>
-              <small>Este painel Ã© local</small>
+              <strong>Conexão privada</strong>
+              <small>Este painel é local</small>
             </div>
           </div>
           <button className="nav-link" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -857,8 +855,8 @@ function App() {
               <div className="page-intro">
                 <div>
                   <p className="eyebrow">MONITORAMENTO EM TEMPO REAL</p>
-                  <h2>Seus servidores, em um sÃ³ lugar.</h2>
-                  <p className="muted">VisÃ£o local do host e do estado das instÃ¢ncias gerenciadas.</p>
+                  <h2>Seus servidores, em um só lugar.</h2>
+                  <p className="muted">Visão local do host e do estado das instâncias gerenciadas.</p>
                 </div>
                 <Button onClick={() => setFormServer(null)}>
                   <Plus size={16} /> Adicionar servidor
@@ -867,17 +865,17 @@ function App() {
               <div className="metric-grid">
                 <MetricCard
                   label="CPU DO HOST"
-                  value={`${overview?.host.cpuPercent.toFixed(0) ?? "â€”"}%`}
+                  value={`${overview?.host.cpuPercent.toFixed(0) ?? "—"}%`}
                   detail="Uso total do processador"
                   icon={Cpu}
                   progress={overview?.host.cpuPercent}
                 />
                 <MetricCard
-                  label="MEMÃ“RIA RAM"
-                  value={overview ? formatMb(overview.host.totalMemoryMb - overview.host.freeMemoryMb) : "â€”"}
+                  label="MEMÓRIA RAM"
+                  value={overview ? formatMb(overview.host.totalMemoryMb - overview.host.freeMemoryMb) : "—"}
                   detail={
                     overview
-                      ? `${formatMb(overview.host.freeMemoryMb)} livres Â· ${formatMb(overview.host.reservedForStartupMb)} reservados para inicializaÃ§Ã£o Â· mÃ­nimo livre ${formatMb(overview.host.minimumFreeMemoryMb)} Â· ${formatMb(overview.host.availableForNewStartMb)} disponÃ­veis para novas inicializaÃ§Ãµes`
+                      ? `${formatMb(overview.host.freeMemoryMb)} livres · ${formatMb(overview.host.reservedForStartupMb)} reservados para inicialização · mínimo livre ${formatMb(overview.host.minimumFreeMemoryMb)} · ${formatMb(overview.host.availableForNewStartMb)} disponíveis para novas inicializações`
                       : "Aguardando dados"
                   }
                   icon={Activity}
@@ -886,13 +884,13 @@ function App() {
                 />
                 <MetricCard
                   label="ARMAZENAMENTO LIVRE"
-                  value={overview ? formatMb(overview.host.freeDiskMb) : "â€”"}
+                  value={overview ? formatMb(overview.host.freeDiskMb) : "—"}
                   detail="Volume de dados do ServerDock"
                   icon={HardDrive}
                   tone="amber"
                 />
                 <MetricCard
-                  label="INSTÃ‚NCIAS ATIVAS"
+                  label="INSTÂNCIAS ATIVAS"
                   value={`${online} / ${servers.length}`}
                   detail={`${overview?.managedCount ?? 0} processos sob gerenciamento`}
                   icon={Gauge}
@@ -903,7 +901,7 @@ function App() {
                 <div className="section-head">
                   <div>
                     <h2>Servidores cadastrados</h2>
-                    <p>Estado e controles disponÃ­veis para cada instÃ¢ncia.</p>
+                    <p>Estado e controles disponíveis para cada instância.</p>
                   </div>
                   <button className="text-link" onClick={() => setPage("servers")}>
                     Ver todos <ArrowUpRight size={14} />
@@ -933,7 +931,7 @@ function App() {
                   <div className="section-head compact">
                     <div>
                       <h2>Atividade recente</h2>
-                      <p>Ãšltimas operaÃ§Ãµes administrativas.</p>
+                      <p>Últimas operações administrativas.</p>
                     </div>
                     <FileClock size={17} className="muted-icon" />
                   </div>
@@ -944,19 +942,19 @@ function App() {
                         <div>
                           <strong>{entry.action}</strong>
                           <small>
-                            {entry.serverId ?? "ServerDock"} Â· {new Date(entry.occurredAt).toLocaleString("pt-BR")}
+                            {entry.serverId ?? "ServerDock"} · {new Date(entry.occurredAt).toLocaleString("pt-BR")}
                           </small>
                         </div>
                       </div>
                     ))}
-                    {!logs?.audit.length && <p className="muted">Nenhuma operaÃ§Ã£o registrada ainda.</p>}
+                    {!logs?.audit.length && <p className="muted">Nenhuma operação registrada ainda.</p>}
                   </div>
                 </section>
                 <section className="surface-card">
                   <div className="section-head compact">
                     <div>
-                      <h2>IntegraÃ§Ãµes</h2>
-                      <p>ServiÃ§os conectados a esta instÃ¢ncia.</p>
+                      <h2>Integrações</h2>
+                      <p>Serviços conectados a esta instância.</p>
                     </div>
                     <Command size={17} className="muted-icon" />
                   </div>
@@ -965,7 +963,7 @@ function App() {
                     <div>
                       <strong>Discord Gateway</strong>
                       <small>
-                        {discord.configured ? (discord.user ?? "Credenciais configuradas") : "Ainda nÃ£o configurado"}
+                        {discord.configured ? (discord.user ?? "Credenciais configuradas") : "Ainda não configurado"}
                       </small>
                     </div>
                     <span className={`mini-status ${discord.connected ? "mini-on" : ""}`}>
@@ -995,9 +993,9 @@ function App() {
             <>
               <div className="page-intro">
                 <div>
-                  <p className="eyebrow">INSTÃ‚NCIAS</p>
+                  <p className="eyebrow">INSTÂNCIAS</p>
                   <h2>Servidores dedicados</h2>
-                  <p className="muted">Cadastre, edite e acompanhe as instÃ¢ncias locais.</p>
+                  <p className="muted">Cadastre, edite e acompanhe as instâncias locais.</p>
                 </div>
                 <Button variant="primary" onClick={() => setFormServer(null)}>
                   <Plus size={16} /> Novo servidor
@@ -1028,8 +1026,8 @@ function App() {
             <>
               <div className="page-intro">
                 <div>
-                  <p className="eyebrow">SEGURANÃ‡A E AMBIENTE</p>
-                  <h2>ConfiguraÃ§Ãµes locais</h2>
+                  <p className="eyebrow">SEGURANÇA E AMBIENTE</p>
+                  <h2>Configurações locais</h2>
                   <p className="muted">Controle onde o ServerDock pode executar arquivos cadastrados.</p>
                 </div>
               </div>
@@ -1038,7 +1036,7 @@ function App() {
                   <div className="section-head compact">
                     <div>
                       <h2>Pastas autorizadas</h2>
-                      <p>ExecutÃ¡veis e diretÃ³rios de trabalho precisam estar dentro destas pastas.</p>
+                      <p>Executáveis e diretórios de trabalho precisam estar dentro destas pastas.</p>
                     </div>
                     <ShieldCheck size={19} className="muted-icon" />
                   </div>
@@ -1060,7 +1058,7 @@ function App() {
                     ))}
                     {!settings?.allowedRoots.length && (
                       <div className="empty-inline">
-                        Nenhum diretÃ³rio autorizado. Adicione uma pasta dedicada antes de cadastrar servidores.
+                        Nenhum diretório autorizado. Adicione uma pasta dedicada antes de cadastrar servidores.
                       </div>
                     )}
                   </div>
@@ -1084,33 +1082,33 @@ function App() {
                   <div className="security-callout">
                     <ShieldCheck size={17} />
                     <span>
-                      O caminho Ã© resolvido pelo sistema de arquivos antes de ser salvo. Pastas usadas por servidores
-                      nÃ£o podem ser removidas.
+                      O caminho é resolvido pelo sistema de arquivos antes de ser salvo. Pastas usadas por servidores
+                      não podem ser removidas.
                     </span>
                   </div>
                 </section>
                 <section className="surface-card settings-card">
                   <div className="section-head compact">
                     <div>
-                      <h2>InstÃ¢ncia</h2>
+                      <h2>Instância</h2>
                       <p>Valores ativos do painel local.</p>
                     </div>
                     <Settings2 size={18} className="muted-icon" />
                   </div>
                   <div className="setting-info">
-                    <span>EndereÃ§o</span>
+                    <span>Endereço</span>
                     <strong>{settings?.webAddress ?? "http://127.0.0.1:3210"}</strong>
                   </div>
                   <div className="setting-info">
-                    <span>DiretÃ³rio de dados</span>
-                    <strong className="wrap-code">{settings?.dataDirectory ?? "â€”"}</strong>
+                    <span>Diretório de dados</span>
+                    <strong className="wrap-code">{settings?.dataDirectory ?? "—"}</strong>
                   </div>
                   <div className="setting-info">
                     <span>Host permitido</span>
                     <strong>127.0.0.1 somente</strong>
                   </div>
                   <div className="setting-info">
-                    <span>Token e sessÃ£o</span>
+                    <span>Token e sessão</span>
                     <strong>Armazenados localmente fora do Git</strong>
                   </div>
                 </section>
@@ -1122,9 +1120,9 @@ function App() {
             <>
               <div className="page-intro">
                 <div>
-                  <p className="eyebrow">INTEGRAÃ‡ÃƒO</p>
+                  <p className="eyebrow">INTEGRAÇÃO</p>
                   <h2>Discord Gateway</h2>
-                  <p className="muted">Estado da conexÃ£o e do painel persistente.</p>
+                  <p className="muted">Estado da conexão e do painel persistente.</p>
                 </div>
               </div>
               <section className="surface-card discord-card">
@@ -1137,11 +1135,11 @@ function App() {
                         ? "Conectado"
                         : discord.configured
                           ? "Credenciais configuradas"
-                          : "NÃ£o configurado"}
+                          : "Não configurado"}
                     </h2>
                     <p className="muted">
                       {discord.connected
-                        ? `SessÃ£o ativa como ${discord.user}.`
+                        ? `Sessão ativa como ${discord.user}.`
                         : "Configure o bot no arquivo local .env e reinicie o ServerDock para conectar."}
                     </p>
                   </div>
@@ -1153,20 +1151,20 @@ function App() {
                 <div className="discord-facts">
                   <div>
                     <span>Gateway</span>
-                    <strong>{discord.connected ? "SessÃ£o ativa" : "Aguardando credenciais"}</strong>
+                    <strong>{discord.connected ? "Sessão ativa" : "Aguardando credenciais"}</strong>
                   </div>
                   <div>
                     <span>Token</span>
                     <strong>Nunca exibido neste painel</strong>
                   </div>
                   <div>
-                    <span>OperaÃ§Ã£o</span>
-                    <strong>Mesmo nÃºcleo de processos local</strong>
+                    <span>Operação</span>
+                    <strong>Mesmo núcleo de processos local</strong>
                   </div>
                 </div>
                 <div className="security-callout">
                   <ShieldCheck size={17} />
-                  <span>O conteÃºdo do .env e o token do bot nÃ£o sÃ£o enviados ao navegador.</span>
+                  <span>O conteúdo do .env e o token do bot não são enviados ao navegador.</span>
                 </div>
               </section>
             </>
@@ -1176,9 +1174,9 @@ function App() {
             <>
               <div className="page-intro">
                 <div>
-                  <p className="eyebrow">TRILHA DE OPERAÃ‡Ã•ES</p>
+                  <p className="eyebrow">TRILHA DE OPERAÇÕES</p>
                   <h2>Logs e auditoria</h2>
-                  <p className="muted">Eventos administrativos e sessÃµes de processo registrados no SQLite.</p>
+                  <p className="muted">Eventos administrativos e sessões de processo registrados no SQLite.</p>
                 </div>
                 <Button onClick={() => void refresh().catch((error) => showToast(error, true))}>
                   <RefreshCw size={15} /> Atualizar
@@ -1196,8 +1194,8 @@ function App() {
                   <table>
                     <thead>
                       <tr>
-                        <th>HorÃ¡rio</th>
-                        <th>AÃ§Ã£o</th>
+                        <th>Horário</th>
+                        <th>Ação</th>
                         <th>Servidor</th>
                         <th>Ator</th>
                         <th>Detalhes</th>
@@ -1210,9 +1208,9 @@ function App() {
                           <td>
                             <span className="event-tag">{entry.action}</span>
                           </td>
-                          <td>{entry.serverId ?? "â€”"}</td>
+                          <td>{entry.serverId ?? "—"}</td>
                           <td>{entry.actorId ?? "local"}</td>
-                          <td>{Object.keys(entry.details).length ? JSON.stringify(entry.details) : "â€”"}</td>
+                          <td>{Object.keys(entry.details).length ? JSON.stringify(entry.details) : "—"}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1223,8 +1221,8 @@ function App() {
               <section className="surface-card table-card">
                 <div className="section-head compact">
                   <div>
-                    <h2>SessÃµes de processo</h2>
-                    <p>InÃ­cios e encerramentos do ciclo de vida</p>
+                    <h2>Sessões de processo</h2>
+                    <p>Inícios e encerramentos do ciclo de vida</p>
                   </div>
                   <Clock3 size={18} className="muted-icon" />
                 </div>
@@ -1232,7 +1230,7 @@ function App() {
                   <table>
                     <thead>
                       <tr>
-                        <th>InÃ­cio</th>
+                        <th>Início</th>
                         <th>Servidor</th>
                         <th>Motivo</th>
                         <th>Encerrado</th>
@@ -1248,12 +1246,12 @@ function App() {
                           <td>
                             {session.stoppedAt ? new Date(session.stoppedAt).toLocaleString("pt-BR") : "Em andamento"}
                           </td>
-                          <td>{session.exitCode ?? "â€”"}</td>
+                          <td>{session.exitCode ?? "—"}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                  {!logs?.sessions.length && <p className="empty-inline">Nenhuma sessÃ£o registrada.</p>}
+                  {!logs?.sessions.length && <p className="empty-inline">Nenhuma sessão registrada.</p>}
                 </div>
               </section>
             </>
@@ -1261,10 +1259,10 @@ function App() {
         </div>
         <footer className="app-footer">
           <span>
-            ServerDock <b>Â·</b> Local-first server control
+            ServerDock <b>·</b> Local-first server control
           </span>
           <span>
-            <span className="local-dot" /> Protegido em loopback <b>Â·</b>{" "}
+            <span className="local-dot" /> Protegido em loopback <b>·</b>{" "}
             {overview ? formatUptime(overview.host.uptimeSeconds) : ""} uptime do host
           </span>
         </footer>
@@ -1275,7 +1273,7 @@ function App() {
           onClose={() => setFormServer(undefined)}
           onSaved={() => {
             setFormServer(undefined);
-            void refresh().then(() => showToast("ConfiguraÃ§Ã£o salva."));
+            void refresh().then(() => showToast("Configuração salva."));
           }}
         />
       )}
@@ -1319,7 +1317,7 @@ function EmptyState({ onAdd }: { onAdd: () => void }) {
         <span />
         <span />
       </div>
-      <h3>Nenhuma instÃ¢ncia cadastrada</h3>
+      <h3>Nenhuma instância cadastrada</h3>
       <p>Adicione um servidor dedicado para acompanhar seu estado e usar os controles locais.</p>
       <Button variant="primary" onClick={onAdd}>
         <Plus size={16} /> Cadastrar servidor
