@@ -306,6 +306,8 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
   });
   const currentName = form.watch("name");
   const currentId = form.watch("id");
+  const currentAdapter = form.watch("adapter");
+  const currentGameProtocol = form.watch("gameProtocol") ?? (currentAdapter === "project-zomboid" ? "udp" : "tcp");
   const autoId = useMemo(
     () =>
       currentName
@@ -463,13 +465,22 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
               <div className="form-grid">
                 {input("host", "Host local")}
                 {input("publicHost", "EndereÃ§o pÃºblico (opcional)")}
-                {input("gamePort", "Porta de conexÃ£o dos jogadores (opcional)", "number")}
+                {input(
+                  "gamePort",
+                  `Porta de conexÃ£o dos jogadores (${currentGameProtocol.toUpperCase()}) (opcional)`,
+                  "number",
+                )}
                 <label className="field-label">
-                  Protocolo dos jogadores
+                  Protocolo de conexÃ£o do jogo
                   <select {...form.register("gameProtocol")}>
                     <option value="tcp">TCP</option>
                     <option value="udp">UDP</option>
                   </select>
+                  <small>
+                    {currentAdapter === "project-zomboid"
+                      ? "Project Zomboid usa UDP por padrÃ£o; vocÃª pode alterar para TCP se sua configuraÃ§Ã£o exigir."
+                      : "Escolha TCP ou UDP conforme o protocolo usado para conexÃµes dos jogadores."}
+                  </small>
                 </label>
                 {input(
                   "monitoringPort",
