@@ -254,6 +254,27 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(8)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        CREATE TABLE managed_processes (
+          server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+          pid INTEGER NOT NULL,
+          config_hash TEXT NOT NULL,
+          started_at TEXT NOT NULL
+        ) STRICT;
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

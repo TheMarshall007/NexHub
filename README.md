@@ -8,7 +8,7 @@ Primeiro marco implementado em desenvolvimento. Já há cadastro local em SQLite
 
 O processo real de Project Zomboid não foi iniciado nem alterado. Build Steam local observado: `26486687`; os scripts locais chamam Java diretamente. As configurações `NovoMundo.ini` e `servertest.ini` contêm `RCONPort=27015`, mas não têm senha RCON configurada. Sem credenciais Discord, integração real ainda não foi testada.
 
-Ainda faltam detecção de processos iniciados fora do bot, controle confiável de árvores de processos, desligamento do adaptador genérico, reconciliação após reinício, desligamento por inatividade, configuração de manutenção pelo Discord, lista real de jogadores no painel e leitura de CPU/RAM por servidor. O adaptador PZ só habilita RCON quando a instância tem porta e nome de variável de senha, e o processo recebe resposta RCON válida.
+O ServerDock agora persiste PID e identidade da configuração dos processos que inicia, e tenta reassociá-los após reiniciar. Ainda faltam controle confiável de árvores de processos Windows, desligamento por inatividade, configuração de manutenção pelo Discord, lista real de jogadores no painel e leitura de CPU/RAM por servidor. O adaptador PZ só habilita RCON quando a instância tem porta e nome de variável de senha, e o processo recebe resposta RCON válida.
 
 ## Tecnologias e requisitos
 
@@ -87,6 +87,12 @@ Na migração do banco, o antigo campo `port` é copiado para `gamePort`; cadast
 Antes de iniciar, o ServerDock identifica processos pelas configurações cadastradas, verifica conflitos entre portas e tenta reservar localmente cada endpoint TCP/UDP configurado. Uma porta UDP ocupada bloqueia o início, mas não significa que o jogo esteja pronto. PZ usa uma resposta RCON autenticada para confirmar disponibilidade administrativa quando RCON está configurado. Adaptadores sem sonda específica ficam `RUNNING` enquanto o processo gerenciado existe; não são apresentados como `ONLINE` sem confirmação.
 
 A avaliação de memória mostra RAM livre, memória estimada para a inicialização, reservas de outras inicializações e o mínimo que deve permanecer livre. O início é bloqueado quando o cálculo (`livre - reservas - estimativa`) fica abaixo desse mínimo, quando há conflito de porta, processo correspondente ou quando não é possível verificar processos/recursos com segurança.
+
+## Processo do jogo separado do bot
+
+Processos que não dependem de um canal stdin do ServerDock são iniciados destacados no Windows. Fechar ou reiniciar o bot/painel não envia `save`, `quit` nem encerra esses processos. O ServerDock grava PID e hash da configuração no SQLite; na próxima inicialização, reassocia somente após validar PID, comando e configuração. Se a identificação for ambígua ou indisponível, mantém o bloqueio contra inicialização duplicada.
+
+Project Zomboid com RCON configurado pode ser desligado após a reassociação; o adaptador envia `save` e `quit` e aguarda o processo terminar. Servidores genéricos que dependem de `shutdownInput` permanecem ligados ao processo do ServerDock para preservar esse canal de encerramento. A saída padrão de processos destacados não é capturada pelo bot; consulte os logs próprios do jogo.
 
 ## Cadastrar um servidor
 

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { config } from "../config.js";
@@ -14,6 +15,7 @@ import { resolveAuthorizedPath } from "../security/paths.js";
 import { probeLocalPort, type LocalPortProbe, type PortProtocol } from "../security/local-port.js";
 import { logger } from "../logging/logger.js";
 import {
+  matchesConfiguredProcess,
   findConfiguredProcesses,
   couldBeConfiguredProcessWithoutCommandLine,
   inspectProcesses,
@@ -49,8 +51,15 @@ interface PortBinding {
   purpose: string;
 }
 
+interface ManagedProcess {
+  pid: number;
+  configHash: string;
+  child?: ChildProcess;
+}
+
 export class ProcessManager {
-  private readonly processes = new Map<string, ChildProcess>();
+  private readonly processes = new Map<string, ManagedProcess>();
+  private readonly reconciliationBlockers = new Map<string, string>();
   private readonly reservations = new Map<string, number>();
   private readonly sessions = new Map<string, number>();
   private readonly pendingStarts = new Set<string>();
@@ -76,11 +85,153 @@ export class ProcessManager {
 
   isManaged(id: string): boolean {
     const process = this.processes.get(id);
-    return process !== undefined && process.exitCode === null;
+    return process !== undefined && (process.child === undefined || process.child.exitCode === null);
   }
 
   get activeCount(): number {
-    return [...this.processes.values()].filter((child) => child.exitCode === null).length;
+    return [...this.processes.values()].filter(
+      (managed) => managed.child === undefined || managed.child.exitCode === null,
+    ).length;
+  }
+
+  private configHash(server: ServerRecord): string {
+    const identity = {
+      adapter: server.adapter,
+      executablePath: path.resolve(server.executablePath),
+      workingDirectory: path.resolve(server.workingDirectory),
+      args: server.args,
+      environmentReferences: server.environmentReferences,
+      gamePort: server.gamePort,
+      gameProtocol: server.gameProtocol,
+      monitoringPort: server.monitoringPort,
+      rconPort: server.rconPort,
+      rconPasswordEnv: server.rconPasswordEnv,
+    };
+    return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  }
+
+  async reconcilePersistedProcesses(): Promise<void> {
+    let processList: ProcessIdentity[];
+    try {
+      processList = await this.processInspector();
+    } catch {
+      for (const server of this.repository.list()) {
+        if (server.state === "UNKNOWN" || this.repository.getManagedProcess(server.id))
+          this.reconciliationBlockers.set(
+            server.id,
+            "N\u00e3o foi poss\u00edvel verificar processos existentes; a inst\u00e2ncia n\u00e3o foi reassociada por seguran\u00e7a.",
+          );
+      }
+      return;
+    }
+
+    const servers = this.repository.list();
+    const matchesByServer = new Map(servers.map((server) => [server.id, findConfiguredProcesses(server, processList)]));
+    const ambiguousPids = new Set<number>();
+    for (const first of servers) {
+      const matches = matchesByServer.get(first.id) ?? [];
+      for (const match of matches) {
+        if (
+          servers.some(
+            (other) =>
+              other.id !== first.id && (matchesByServer.get(other.id) ?? []).some((item) => item.pid === match.pid),
+          )
+        )
+          ambiguousPids.add(match.pid);
+      }
+    }
+
+    for (const server of servers) {
+      const inMemory = this.processes.get(server.id);
+      if (inMemory?.child) continue;
+      const saved = this.repository.getManagedProcess(server.id);
+      const activeSession = this.repository.activeSessionId(server.id);
+      const matches = matchesByServer.get(server.id) ?? [];
+      const savedIdentity = saved ? processList.find((item) => item.pid === saved.pid) : undefined;
+      const hiddenCandidates = processList.filter((item) => couldBeConfiguredProcessWithoutCommandLine(server, item));
+      if (saved && savedIdentity && saved.configHash !== this.configHash(server)) {
+        this.reconciliationBlockers.set(
+          server.id,
+          "A configura\u00e7\u00e3o mudou desde a inicializa\u00e7\u00e3o anterior; o processo salvo n\u00e3o foi reassociado.",
+        );
+        continue;
+      }
+      if (savedIdentity && hiddenCandidates.some((item) => item.pid === savedIdentity.pid)) {
+        this.reconciliationBlockers.set(
+          server.id,
+          `A linha de comando do processo ${savedIdentity.pid} est\u00e1 inacess\u00edvel; a inst\u00e2ncia n\u00e3o foi reassociada.`,
+        );
+        continue;
+      }
+      const candidate = savedIdentity && matchesConfiguredProcess(server, savedIdentity) ? savedIdentity : undefined;
+      const adoptable = candidate ?? (!saved && activeSession && matches.length === 1 ? matches[0] : undefined);
+      if (adoptable && ambiguousPids.has(adoptable.pid)) {
+        this.reconciliationBlockers.set(
+          server.id,
+          `O processo ${adoptable.pid} pode corresponder a mais de um cadastro; a reassocia\u00e7\u00e3o foi bloqueada.`,
+        );
+        continue;
+      }
+      if (adoptable) {
+        const hash = this.configHash(server);
+        if (inMemory) {
+          if (inMemory.pid === adoptable.pid && inMemory.configHash === hash) continue;
+          this.reconciliationBlockers.set(
+            server.id,
+            "A identidade do processo mudou durante a reconcilia\u00e7\u00e3o; a inst\u00e2ncia foi bloqueada.",
+          );
+          continue;
+        }
+        const startedAt = saved?.startedAt ?? new Date().toISOString();
+        this.repository.setManagedProcess(server.id, adoptable.pid, hash, startedAt);
+        const sessionId =
+          activeSession ??
+          this.repository.startSession(server.id, "reassocia\u00e7\u00e3o ap\u00f3s rein\u00edcio do ServerDock");
+        this.sessions.set(server.id, sessionId);
+        this.processes.set(server.id, { pid: adoptable.pid, configHash: hash });
+        this.reconciliationBlockers.delete(server.id);
+        const adapter = this.adapters.get(server.adapter);
+        const readiness = adapter?.capabilitiesFor(server).readinessProbe
+          ? await adapter.checkReadiness(server)
+          : { ready: false as const };
+        this.setState(server.id, readiness.ready ? "ONLINE" : "RUNNING");
+        this.repository.audit("server.process.reattached", server.id, null, { pid: adoptable.pid });
+        continue;
+      }
+
+      if (matches.length > 0) {
+        this.reconciliationBlockers.set(
+          server.id,
+          matches.length > 1
+            ? `Foram encontrados ${matches.length} processos compat\u00edveis; n\u00e3o foi poss\u00edvel identificar a inst\u00e2ncia com seguran\u00e7a.`
+            : `O processo ${matches[0]!.pid} corresponde ao cadastro, mas n\u00e3o existe sess\u00e3o persistida que autorize reassoci\u00e1-lo.`,
+        );
+        continue;
+      }
+      if (!saved && activeSession && hiddenCandidates.length > 0) {
+        this.reconciliationBlockers.set(
+          server.id,
+          `H\u00e1 processos que podem corresponder a esta inst\u00e2ncia, mas a linha de comando est\u00e1 inacess\u00edvel; in\u00edcio bloqueado.`,
+        );
+        continue;
+      }
+
+      if (saved) this.repository.clearManagedProcess(server.id);
+      if (activeSession) this.repository.finishSession(activeSession, null);
+      this.sessions.delete(server.id);
+      this.processes.delete(server.id);
+      this.reconciliationBlockers.delete(server.id);
+      if (server.state === "UNKNOWN") this.setState(server.id, "OFFLINE");
+    }
+  }
+
+  startProcessMonitoring(): void {
+    const timer = setInterval(() => {
+      void this.reconcilePersistedProcesses().catch((error: unknown) =>
+        logger.warn({ err: error }, "Falha ao reconciliar processos persistentes"),
+      );
+    }, 10_000);
+    timer.unref();
   }
 
   async getStartAssessments(servers: readonly ServerRecord[]): Promise<Map<string, ServerStartAssessment>> {
@@ -112,6 +263,8 @@ export class ProcessManager {
         if (lastStart !== undefined && Date.now() - lastStart < 10_000)
           blockers.push("Aguarde alguns segundos antes de repetir uma solicitação de início.");
         if (processError) blockers.push(processError);
+        const reconciliationBlocker = this.reconciliationBlockers.get(server.id);
+        if (reconciliationBlocker) blockers.push(reconciliationBlocker);
 
         if (processes) {
           for (const candidate of configured) {
@@ -249,7 +402,10 @@ export class ProcessManager {
   }
 
   supportsShutdown(server: ServerRecord): boolean {
-    return this.adapters.get(server.adapter)?.capabilitiesFor(server).gracefulShutdown ?? false;
+    if (!(this.adapters.get(server.adapter)?.capabilitiesFor(server).gracefulShutdown ?? false)) return false;
+    if (server.adapter !== "generic" || !server.shutdownInput) return true;
+    const managed = this.processes.get(server.id);
+    return managed?.child?.stdin != null && !managed.child.stdin.destroyed;
   }
 
   capabilitiesFor(server: ServerRecord) {
@@ -280,7 +436,7 @@ export class ProcessManager {
     if (previousRequest !== undefined && Date.now() - previousRequest < 10000) {
       throw new Error("Aguarde alguns segundos antes de repetir a solicitação.");
     }
-    const active = [...this.processes.values()].filter((child) => child.exitCode === null).length;
+    const active = this.activeCount;
     if (active + this.pendingStarts.size >= config.maxServers) {
       throw new Error(`Limite de ${config.maxServers} servidores ativos ou inicializando atingido.`);
     }
@@ -304,6 +460,7 @@ export class ProcessManager {
     if (this.repository.get(server.id)?.state === "UNKNOWN") this.setState(server.id, "OFFLINE");
     this.reservations.set(server.id, server.estimatedRamMb);
     this.setState(server.id, "STARTING");
+    const detached = !(server.adapter === "generic" && server.shutdownInput);
     let child: ChildProcess;
     try {
       const validatedFile = await resolveAuthorizedPath(server.executablePath, config.allowedServerRoots, "file");
@@ -314,8 +471,12 @@ export class ProcessManager {
         shell: false,
         windowsVerbatimArguments: command.verbatim ?? false,
         windowsHide: true,
-        detached: server.adapter === "enshrouded",
-        stdio: [server.adapter === "generic" && server.shutdownInput ? "pipe" : "ignore", "pipe", "pipe"],
+        detached,
+        stdio: [
+          server.adapter === "generic" && server.shutdownInput ? "pipe" : "ignore",
+          detached ? "ignore" : "pipe",
+          detached ? "ignore" : "pipe",
+        ],
         env: this.childEnvironment(server),
       });
     } catch (error) {
@@ -324,7 +485,15 @@ export class ProcessManager {
       throw error;
     }
 
-    this.processes.set(server.id, child);
+    if (child.pid === undefined) {
+      this.reservations.delete(server.id);
+      this.setState(server.id, "ERROR");
+      child.kill();
+      throw new Error("O Windows n?o retornou o PID do processo; ele n?o foi registrado como gerenciado.");
+    }
+    const configHash = this.configHash(server);
+    this.processes.set(server.id, { pid: child.pid, configHash, child });
+    this.repository.setManagedProcess(server.id, child.pid, configHash, new Date().toISOString());
     if (server.adapter === "enshrouded") (this.adapters.get(server.adapter) as EnshroudedAdapter).noteStarted(server);
     this.sessions.set(server.id, this.repository.startSession(server.id, "manual ou solicitação Discord"));
     this.repository.audit("server.start.requested", server.id, actorId);
@@ -333,23 +502,26 @@ export class ProcessManager {
     child.once("error", (error) => {
       logger.error({ serverId: server.id, err: error }, "Falha ao criar processo do servidor");
       this.reservations.delete(server.id);
+      this.repository.clearManagedProcess(server.id);
       const session = this.sessions.get(server.id);
       if (session !== undefined) this.repository.finishSession(session, null);
       this.sessions.delete(server.id);
-      if (this.processes.get(server.id) === child) this.processes.delete(server.id);
+      if (this.processes.get(server.id)?.child === child) this.processes.delete(server.id);
       this.setState(server.id, "ERROR");
     });
     child.once("exit", (code, signal) => {
       this.reservations.delete(server.id);
+      this.repository.clearManagedProcess(server.id);
       const session = this.sessions.get(server.id);
       if (session !== undefined) this.repository.finishSession(session, code);
       this.sessions.delete(server.id);
-      if (this.processes.get(server.id) === child) this.processes.delete(server.id);
+      if (this.processes.get(server.id)?.child === child) this.processes.delete(server.id);
       this.repository.audit("server.process.exited", server.id, null, { code, signal });
       const current = this.repository.get(server.id)?.state;
       this.setState(server.id, code === 0 ? "OFFLINE" : current === "STOPPING" ? "OFFLINE" : "ERROR");
       logger.info({ serverId: server.id, code, signal }, "Processo do servidor finalizado");
     });
+    if (detached) child.unref();
 
     const deadline = Date.now() + server.startupTimeoutSeconds * 1000;
     const adapter = this.adapters.get(server.adapter);
@@ -388,19 +560,25 @@ export class ProcessManager {
   }
 
   private async stopUnlocked(server: ServerRecord, actorId: string | null): Promise<void> {
-    const child = this.processes.get(server.id);
-    if (!child || child.exitCode !== null) throw new Error("Não há processo gerenciado ativo para este servidor.");
+    const managed = this.processes.get(server.id);
+    const child = managed?.child;
+    if (!managed || (child && child.exitCode !== null))
+      throw new Error("Não há processo gerenciado ativo para este servidor.");
     const adapter = this.adapters.get(server.adapter);
     if (!adapter?.capabilitiesFor(server).gracefulShutdown) {
       throw new Error("Este adaptador ainda não tem um método de desligamento seguro configurado.");
     }
+    if (!child && server.adapter === "generic" && server.shutdownInput)
+      throw new Error(
+        "A instância foi reassociada após reiniciar o ServerDock, mas o canal stdin não pode ser recuperado. O processo foi preservado.",
+      );
     this.setState(server.id, "STOPPING");
     let completed = false;
     try {
       completed =
         server.adapter === "generic" && server.shutdownInput
           ? Boolean(
-              child.stdin &&
+              child?.stdin &&
               !child.stdin.destroyed &&
               (child.stdin.write(`${server.shutdownInput}\n`), child.stdin.end(), true),
             )
@@ -412,13 +590,37 @@ export class ProcessManager {
       this.setState(server.id, "RUNNING");
       throw new Error("O adaptador não confirmou o desligamento. O processo foi preservado.");
     }
+
     const deadline = Date.now() + server.shutdownTimeoutSeconds * 1000;
-    while (child.exitCode === null && Date.now() < deadline) await delay(500);
-    if (child.exitCode === null) {
+    let exited = child ? child.exitCode !== null : false;
+    while (!exited && Date.now() < deadline) {
+      await delay(500);
+      if (child) {
+        exited = child.exitCode !== null;
+      } else {
+        try {
+          const processes = await this.processInspector();
+          const identity = processes.find((item) => item.pid === managed.pid);
+          exited = identity === undefined || !matchesConfiguredProcess(server, identity);
+        } catch {
+          this.setState(server.id, "RUNNING");
+          throw new Error("Não foi possível confirmar o encerramento do processo reassociado; ele foi preservado.");
+        }
+      }
+    }
+    if (!exited) {
       this.setState(server.id, "RUNNING");
       throw new Error(
         `O comando foi enviado, mas o processo continua ativo após ${server.shutdownTimeoutSeconds} segundos.`,
       );
+    }
+    if (!child) {
+      this.processes.delete(server.id);
+      this.repository.clearManagedProcess(server.id);
+      const session = this.sessions.get(server.id);
+      if (session !== undefined) this.repository.finishSession(session, null);
+      this.sessions.delete(server.id);
+      this.setState(server.id, "OFFLINE");
     }
     this.repository.audit("server.stop.requested", server.id, actorId);
   }

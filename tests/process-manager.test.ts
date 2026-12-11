@@ -9,8 +9,16 @@ const { migrateDatabase } = await import("../src/db/database.js");
 const { ServerRepository } = await import("../src/db/server-repository.js");
 const { ProcessManager } = await import("../src/services/process-manager.js");
 const databases: Database.Database[] = [];
+const spawnedPids: number[] = [];
 
 afterEach(() => {
+  for (const pid of spawnedPids.splice(0)) {
+    try {
+      process.kill(pid);
+    } catch {
+      // Fixture process may have exited already.
+    }
+  }
   for (const database of databases.splice(0)) database.close();
 });
 
@@ -62,6 +70,48 @@ describe("managed process launch", () => {
     for (let attempt = 0; attempt < 20 && repository.get("portless-server")?.state !== "OFFLINE"; attempt += 1)
       await new Promise((resolve) => setTimeout(resolve, 50));
     expect(repository.get("portless-server")?.state).toBe("OFFLINE");
+  }, 10000);
+
+  it("persists and reattaches a detached fixture process after a controller restart", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "persistent-fixture",
+      name: "Persistent fixture",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: path.join(fixtureRoot, "hold-open.ps1"),
+      workingDirectory: fixtureRoot,
+      startupTimeoutSeconds: 5,
+    });
+    const original = new ProcessManager(repository, { processInspector: async () => [] });
+    await original.start(repository.get("persistent-fixture")!, "test-user");
+    const saved = repository.getManagedProcess("persistent-fixture");
+    expect(saved?.pid).toBeGreaterThan(0);
+    spawnedPids.push(saved!.pid);
+
+    repository.markUnknownAfterRestart();
+    const reattached = new ProcessManager(repository, {
+      processInspector: async () => [
+        {
+          pid: saved!.pid,
+          executablePath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          commandLine: `powershell.exe -File "${path.join(fixtureRoot, "hold-open.ps1")}"`,
+          workingDirectory: fixtureRoot,
+        },
+      ],
+    });
+    await reattached.reconcilePersistedProcesses();
+
+    expect(reattached.isManaged("persistent-fixture")).toBe(true);
+    expect(reattached.activeCount).toBe(1);
+    expect(repository.get("persistent-fixture")?.state).toBe("RUNNING");
+    const assessment = (await reattached.getStartAssessments([repository.get("persistent-fixture")!])).get(
+      "persistent-fixture",
+    )!;
+    expect(assessment.blockers.join(" ")).toContain("processo gerenciado");
   }, 10000);
 
   it("reconciles UNKNOWN to offline only after process and configured-port checks pass", async () => {

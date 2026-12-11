@@ -1,6 +1,13 @@
 import type Database from "better-sqlite3";
 import { serverConfigSchema, serverStateSchema, type ServerConfig, type ServerRecord } from "../domain/server.js";
 
+export interface ManagedProcessRecord {
+  serverId: string;
+  pid: number;
+  configHash: string;
+  startedAt: string;
+}
+
 type DbRow = {
   id: string;
   name: string;
@@ -341,6 +348,51 @@ export class ServerRepository {
       .prepare("INSERT INTO server_sessions(server_id, started_at, start_reason) VALUES (?, ?, ?)")
       .run(serverId, new Date().toISOString(), reason);
     return Number(result.lastInsertRowid);
+  }
+
+  activeSessionId(serverId: string): number | undefined {
+    const row = this.database
+      .prepare("SELECT id FROM server_sessions WHERE server_id = ? AND stopped_at IS NULL ORDER BY id DESC LIMIT 1")
+      .get(serverId) as { id: number } | undefined;
+    return row?.id;
+  }
+
+  getManagedProcess(serverId: string): ManagedProcessRecord | undefined {
+    const row = this.database
+      .prepare("SELECT server_id, pid, config_hash, started_at FROM managed_processes WHERE server_id = ?")
+      .get(serverId) as { server_id: string; pid: number; config_hash: string; started_at: string } | undefined;
+    return row
+      ? { serverId: row.server_id, pid: row.pid, configHash: row.config_hash, startedAt: row.started_at }
+      : undefined;
+  }
+
+  listManagedProcesses(): ManagedProcessRecord[] {
+    return (
+      this.database.prepare("SELECT server_id, pid, config_hash, started_at FROM managed_processes").all() as {
+        server_id: string;
+        pid: number;
+        config_hash: string;
+        started_at: string;
+      }[]
+    ).map((row) => ({
+      serverId: row.server_id,
+      pid: row.pid,
+      configHash: row.config_hash,
+      startedAt: row.started_at,
+    }));
+  }
+
+  setManagedProcess(serverId: string, pid: number, configHash: string, startedAt: string): void {
+    this.database
+      .prepare(
+        `INSERT INTO managed_processes(server_id, pid, config_hash, started_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(server_id) DO UPDATE SET pid = excluded.pid, config_hash = excluded.config_hash, started_at = excluded.started_at`,
+      )
+      .run(serverId, pid, configHash, startedAt);
+  }
+
+  clearManagedProcess(serverId: string): void {
+    this.database.prepare("DELETE FROM managed_processes WHERE server_id = ?").run(serverId);
   }
 
   finishSession(sessionId: number, exitCode: number | null): void {

@@ -90,6 +90,8 @@ async function main(): Promise<void> {
     const roots = () => repository.getSetting<string[]>("allowedServerRoots") ?? config.allowedServerRoots;
     const service = new ServerService(repository, roots);
     const processManager = new ProcessManager(repository);
+    await processManager.reconcilePersistedProcesses();
+    processManager.startProcessMonitoring();
 
     if (config.webAdminEnabled) {
       adminApi = await startAdminApi({
