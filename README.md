@@ -64,7 +64,7 @@ O `.env` está ignorado pelo Git. Não passe a senha RCON pelo Discord. No cadas
 
 ## Cadastrar um servidor
 
-Defina `ALLOWED_SERVER_ROOTS` para a pasta específica do servidor, e não para uma raiz ampla como todo o perfil do usuário. Depois execute `npm.cmd run server:add`. O assistente local pede ID, nome, jogo, adaptador, executável ou script, diretório de trabalho, endereço público, porta, argumentos para `.exe`/`.jar`, referências de variáveis de ambiente e, para PZ, porta RCON e nome da variável da senha.
+Defina `ALLOWED_SERVER_ROOTS` para a pasta espec?fica do servidor e execute `npm.cmd run server:add`. O assistente valida cada campo, mant?m os outros valores quando voc? corrige um erro, permite voltar pelo menu de revis?o e mostra um resumo antes de gravar. Caminhos podem ser digitados com ou sem aspas. O diret?rio de trabalho ? sugerido pela pasta do execut?vel e pode ser alterado. Use Ctrl+C ou escolha cancelar para sair sem salvar.
 
 Argumentos são JSON arrays, por exemplo `[]` ou `["-Xmx4G"]`. Referências de ambiente são um objeto JSON que mapeia o nome entregue ao jogo para uma variável já definida localmente. O valor real não é guardado no SQLite. Scripts `.bat`, `.cmd` e `.ps1` não recebem argumentos externos. O bot Discord nunca recebe caminhos, argumentos ou comandos de terminal.
 
@@ -73,9 +73,14 @@ Comandos locais:
 ```powershell
 npm.cmd run server:list
 npm.cmd run server:add
+npm.cmd run server:edit -- pz-novo-mundo
+npm.cmd run server:import -- .\servidores.json
+npm.cmd run server:export -- .\servidores.json
 npm.cmd run server:remove -- pz-novo-mundo
 npm.cmd run db:migrate
 npm.cmd run db:backup
+
+A edi??o exige o servidor offline e preserva o ID para manter as refer?ncias do banco. A importa??o valida todos os itens e grava o lote em uma transa??o. A exporta??o usa uma allowlist e omite campos RCON sens?veis; sobrescrever um arquivo exige confirma??o.
 ```
 
 ## Project Zomboid

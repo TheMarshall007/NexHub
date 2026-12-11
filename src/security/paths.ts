@@ -8,6 +8,18 @@ export class PathPolicyError extends Error {
   }
 }
 
+export function normalizeUserPath(input: string): string {
+  const trimmed = input.trim();
+  const unquoted =
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))
+      ? trimmed.slice(1, -1).trim()
+      : trimmed;
+  if (!unquoted || unquoted.includes('"') || unquoted.includes("'")) {
+    throw new PathPolicyError("Informe um caminho válido, com aspas balanceadas.");
+  }
+  return path.normalize(unquoted);
+}
+
 function isWithin(candidate: string, root: string): boolean {
   const relative = path.relative(root, candidate);
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));

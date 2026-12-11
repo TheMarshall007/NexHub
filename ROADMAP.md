@@ -1,28 +1,28 @@
 # Roadmap
 
-## Implementado no primeiro checkpoint de desenvolvimento
+## Implementado
 
-- Cadastro local de servidores, migrações SQLite e comando de backup.
-- Validação de caminhos reais contra raízes locais autorizadas.
-- Adaptador genérico com verificação TCP opcional.
-- Adaptador de Project Zomboid com Source RCON opcional em loopback.
-- Bot Gateway restrito a uma guild, checagem de cargos/usuários, slash commands e painel persistente.
-- Métricas CPU/RAM/disco do host, limites iniciais de memória/disco, auditoria e concorrência de inicialização.
-- Scripts de controle do bot e cadastro opcional de tarefa no Agendador com confirmação explícita.
-- Fixtures SQLite, RCON e processo batch inofensivo.
+- Cadastro local SQLite, migracoes, backup e validacao de caminhos reais contra raizes permitidas.
+- CLI interativa com @clack/prompts, validacao campo a campo, correcao isolada, revisao, cancelamento sem gravacao, ID sugerido, caminho entre aspas, diretoria de trabalho sugerido, edicao e JSON seguro de import/export.
+- Adaptadores generico e Project Zomboid com Source RCON opcional; encerramento generico por linha stdin e desligamento PZ por inatividade conservador.
+- Bot Gateway restrito a uma guild, verificacao de cargos/usuarios, slash commands e painel persistente.
+- Metricas basicas do host, auditoria, limites iniciais de memoria/disco e concorrencia de inicializacao.
+- Scripts Windows com instalacao opcional de tarefa agendada mediante confirmacao.
 
-## Falta para uma versão funcional completa
+## Em desenvolvimento
 
-- Conferir comandos e parser RCON contra a versão instalada do Project Zomboid depois que o dono autorizar a configuração RCON.
-- Controlar árvores de processos Windows, reconciliar servidores iniciados fora do bot e após reinício.
-- Implementar encerramento seguro configurável para jogos genéricos.
-- Implementar desligamento por inatividade com tolerância, avisos, nova consulta, estado persistente e cancelamento seguro.
-- Adicionar controles remotos de manutenção, editor explícito de permissões, logs administrativos e limites por usuário.
-- Medir CPU/RAM por servidor e refinar reservas de recursos.
-- Validar o ciclo do Agendador com a conta limitada pretendida.
-- Cobrir migração/backup-restauração, permissões, concorrência, stop/restart e recuperação do painel.
-- Validar bot real com credenciais fornecidas pelo usuário.
+- Painel web administrativo local com API loopback, autenticacao e protecao de origem/CSRF/DNS rebinding.
+- Controles de manutencao, historico/logs, integracao Discord e configuracoes nao sensiveis no painel.
+- Revisao de seguranca de controles remotos, arvores de processos Windows, deteccao de processos manuais e reconciliacao apos reinicio.
+- Metricas CPU/RAM por servidor e recuperacao do painel.
+
+## Pendencias e validacoes externas
+
+- Conferir RCON contra o Project Zomboid instalado depois de autorizacao explicita para configuracao. Nao alterar nem iniciar o servidor real sem autorizacao.
+- Validar Discord real com credenciais fornecidas pelo usuario.
+- Validar ciclo do Agendador com a conta limitada pretendida.
+- Cobrir restauracao de backup, permissoes, concorrencia e recuperacao do gerente.
 
 ## Ideias futuras
 
-Dashboard/API, SteamCMD, backup/restauração de mundos, agendamento de partidas, atualização de mods, múltiplos hosts e novos adaptadores permanecem futuras. Placeholders não contam como funcionalidades entregues.
+Dashboard/API externa, SteamCMD, backup/restauracao de mundos, agendamento de partidas, atualizacao de mods e multiplos hosts permanecem futuras. Placeholders nao contam como funcionalidades entregues.

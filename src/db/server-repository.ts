@@ -114,6 +114,55 @@ export class ServerRepository {
       );
   }
 
+  addMany(inputs: readonly ServerConfig[]): void {
+    const insert = this.database.transaction((servers: readonly ServerConfig[]) => {
+      for (const server of servers) this.add(server);
+    });
+    insert(inputs);
+  }
+
+  update(input: ServerConfig): void {
+    const server = serverConfigSchema.parse(input);
+    const now = new Date().toISOString();
+    const result = this.database
+      .prepare(
+        `
+      UPDATE servers SET name = ?, game = ?, adapter = ?, description = ?, executable_path = ?, working_directory = ?,
+        args_json = ?, host = ?, public_host = ?, port = ?, max_players = ?, estimated_ram_mb = ?, rcon_port = ?,
+        rcon_password_env = ?, environment_json = ?, startup_timeout_seconds = ?, shutdown_input = ?,
+        shutdown_timeout_seconds = ?, auto_shutdown_after_minutes = ?, shutdown_warning_minutes = ?,
+        startup_grace_minutes = ?, enabled = ?, updated_at = ? WHERE id = ?
+    `,
+      )
+      .run(
+        server.name,
+        server.game,
+        server.adapter,
+        server.description,
+        server.executablePath,
+        server.workingDirectory,
+        JSON.stringify(server.args),
+        server.host,
+        server.publicHost ?? null,
+        server.port ?? null,
+        server.maxPlayers ?? null,
+        server.estimatedRamMb,
+        server.rconPort ?? null,
+        server.rconPasswordEnv ?? null,
+        JSON.stringify(server.environmentReferences),
+        server.startupTimeoutSeconds,
+        server.shutdownInput ?? null,
+        server.shutdownTimeoutSeconds,
+        server.autoShutdownAfterMinutes ?? null,
+        server.shutdownWarningMinutes,
+        server.startupGraceMinutes,
+        server.enabled ? 1 : 0,
+        now,
+        server.id,
+      );
+    if (result.changes !== 1) throw new Error(`Servidor não encontrado: ${server.id}`);
+  }
+
   setState(id: string, state: ServerRecord["state"]): void {
     this.database
       .prepare("UPDATE servers SET state = ?, updated_at = ? WHERE id = ?")

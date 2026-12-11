@@ -1,18 +1,20 @@
-import { createInterface } from "node:readline/promises";
-import { stdin, stdout } from "node:process";
+import { confirm, cancel, isCancel, note, text } from "@clack/prompts";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { readdir, rm } from "node:fs/promises";
 import { createBackup, openDatabase, migrateDatabase } from "./db/database.js";
 import { ServerRepository } from "./db/server-repository.js";
 import { ServerService } from "./services/server-service.js";
 import { config } from "./config.js";
 import { registerCommands } from "./discord/register-commands.js";
+import { exportConfiguration, parseImportConfiguration } from "./cli/config-file.js";
+import { runServerWizard } from "./cli/server-wizard.js";
+import { normalizeUserPath } from "./security/paths.js";
 
 async function main(): Promise<void> {
   const action = process.argv[2] ?? "help";
   if (action === "discord:register") {
     await registerCommands();
-    console.log("Comandos de guild registrados.");
+    console.log("Guild commands registered.");
     return;
   }
 
@@ -22,15 +24,14 @@ async function main(): Promise<void> {
   const service = new ServerService(repository, config.allowedServerRoots);
   try {
     if (action === "setup" || action === "db:migrate") {
-      console.log(`Banco SQLite atualizado em ${config.dataDir}.`);
-      console.log("Nenhum servidor foi iniciado e nenhum arquivo de configuração foi alterado.");
+      console.log(`SQLite database ready in ${config.dataDir}.`);
+      console.log("No game server was started and no game configuration was changed.");
       return;
     }
     if (action === "db:backup") {
       const backupDirectory = path.join(config.dataDir, "backups");
       const timestamp = new Date().toISOString().replaceAll(":", "-").replaceAll(".", "-");
-      const filename = `serverdock-${timestamp}.sqlite`;
-      const destination = path.join(backupDirectory, filename);
+      const destination = path.join(backupDirectory, `serverdock-${timestamp}.sqlite`);
       await createBackup(database, destination);
       const oldBackups = (await readdir(backupDirectory))
         .filter((item) => /^serverdock-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.sqlite$/.test(item))
@@ -38,7 +39,7 @@ async function main(): Promise<void> {
         .reverse()
         .slice(7);
       await Promise.all(oldBackups.map((item) => rm(path.join(backupDirectory, item), { force: true })));
-      console.log(`Backup criado: ${destination}. Retenção: até 7 cópias.`);
+      console.log(`Backup created: ${destination}. Retention: up to 7 copies.`);
       return;
     }
     if (action === "server:list") {
@@ -46,68 +47,102 @@ async function main(): Promise<void> {
       return;
     }
     if (action === "server:add") {
-      const prompt = createInterface({ input: stdin, output: stdout });
-      try {
-        const answer = async (question: string) => (await prompt.question(`${question}: `)).trim();
-        const id = await answer("ID curto (letras minúsculas, números, hífen e underscore)");
-        const name = await answer("Nome amigável");
-        const game = await answer("Jogo");
-        const adapter = await answer("Adaptador (generic/project-zomboid)");
-        const executablePath = await answer("Caminho absoluto do arquivo de inicialização");
-        const workingDirectory = await answer("Diretório de trabalho");
-        const host = (await answer("Endereço local (padrão 127.0.0.1)")) || "127.0.0.1";
-        const publicHost = await answer("Endereço para os jogadores (opcional)");
-        const portText = await answer("Porta de disponibilidade TCP (opcional)");
-        const rconPortText = adapter === "project-zomboid" ? await answer("Porta RCON local (opcional)") : "";
-        const rconPasswordEnv = rconPortText ? await answer("Nome da variável no .env que conterá a senha RCON") : "";
-        const shutdownInput =
-          adapter === "generic" ? await answer("Linha de stdin para encerramento seguro (opcional)") : "";
-        const autoShutdownText =
-          adapter === "project-zomboid" && rconPortText
-            ? await answer("Desligar após quantos minutos sem jogadores (opcional; mínimo 10)")
-            : "";
-        const argsText = (await answer("Argumentos para .exe/.jar, como JSON array (padrão [])")) || "[]";
-        const args: unknown = JSON.parse(argsText);
-        const environmentText =
-          (await answer("Mapeamento de variáveis locais para o jogo como JSON (padrão {})")) || "{}";
-        const environmentReferences: unknown = JSON.parse(environmentText);
-        const server = await service.add({
-          id,
-          name,
-          game,
-          adapter,
-          executablePath,
-          workingDirectory,
-          host,
-          ...(publicHost ? { publicHost } : {}),
-          ...(portText ? { port: Number(portText) } : {}),
-          ...(rconPortText ? { rconPort: Number(rconPortText), rconPasswordEnv } : {}),
-          ...(shutdownInput ? { shutdownInput } : {}),
-          ...(autoShutdownText ? { autoShutdownAfterMinutes: Number(autoShutdownText) } : {}),
-          args,
-          environmentReferences,
-        });
-        console.log(`Servidor cadastrado: ${server.name} (${server.id}).`);
-      } finally {
-        prompt.close();
+      const input = await runServerWizard(service);
+      if (input) {
+        const server = await service.add(input);
+        console.log(`Server registered: ${server.name} (${server.id}).`);
       }
+      return;
+    }
+    if (action === "server:edit") {
+      const id = process.argv[3];
+      if (!id) throw new Error("Usage: npm run server:edit -- <id>");
+      const current = service.get(id);
+      if (!current) throw new Error(`Server not found: ${id}`);
+      const input = await runServerWizard(service, current);
+      if (input) {
+        const server = await service.update(id, input);
+        console.log(`Server updated: ${server.name} (${server.id}).`);
+      }
+      return;
+    }
+    if (action === "server:export") {
+      const pathInput = process.argv[3] ?? (await promptValue("JSON export path"));
+      if (!pathInput) return;
+      const destination = path.resolve(normalizeUserPath(pathInput));
+      const contents = exportConfiguration(service.list());
+      try {
+        await readFile(destination);
+        const overwrite = await confirm({ message: `File exists: ${destination}. Overwrite?` });
+        if (isCancel(overwrite) || !overwrite) {
+          cancel("Export cancelled; the existing file was not changed.");
+          return;
+        }
+        await writeFile(destination, contents, "utf8");
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        await writeFile(destination, contents, { encoding: "utf8", flag: "wx" });
+      }
+      console.log(`Configuration exported without RCON credential references: ${destination}`);
+      return;
+    }
+    if (action === "server:import") {
+      const pathInput = process.argv[3] ?? (await promptValue("JSON import path"));
+      if (!pathInput) return;
+      const source = path.resolve(normalizeUserPath(pathInput));
+      const candidates = parseImportConfiguration(await readFile(source, "utf8"));
+      const names = candidates.map((item) => {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) return "Invalid configuration";
+        const record = item as Record<string, unknown>;
+        return `${String(record["name"] ?? "Unnamed")} (${String(record["id"] ?? "no-id")})`;
+      });
+      note(names.join("\n"), `${candidates.length} configuration(s); RCON credential fields will be dropped`);
+      const approved = await confirm({ message: "Validate and import these server configurations?" });
+      if (isCancel(approved) || !approved) {
+        cancel("Import cancelled; no server was saved.");
+        return;
+      }
+      const imported = await service.importMany(candidates);
+      console.log(`${imported.length} server(s) imported.`);
       return;
     }
     if (action === "server:remove") {
       const id = process.argv[3];
-      if (!id) throw new Error("Uso: npm run server:remove -- <id>");
+      if (!id) throw new Error("Usage: npm run server:remove -- <id>");
       const server = service.get(id);
-      if (server && server.state !== "OFFLINE") throw new Error("Desligue o servidor antes de removê-lo.");
-      console.log(service.remove(id) ? `Servidor removido: ${id}.` : "ID não encontrado.");
+      if (!server) {
+        console.log("Server ID not found.");
+        return;
+      }
+      if (server.state !== "OFFLINE") throw new Error("Stop the server before removing its registration.");
+      const approved = await confirm({
+        message: `Remove ${id}? This only removes its registration and will not stop a process.`,
+      });
+      if (isCancel(approved) || !approved) {
+        cancel("Removal cancelled.");
+        return;
+      }
+      console.log(service.remove(id) ? `Server registration removed: ${id}.` : "Server ID not found.");
       return;
     }
-    console.log("Comandos: setup, db:migrate, server:list, server:add, server:remove, discord:register.");
+    console.log(
+      "Commands: setup, db:migrate, db:backup, server:list, server:add, server:edit, server:import, server:export, server:remove, discord:register.",
+    );
   } finally {
     database.close();
   }
 }
 
+async function promptValue(message: string): Promise<string | undefined> {
+  const result = await text({ message });
+  if (isCancel(result) || !result.trim()) {
+    cancel("Operation cancelled.");
+    return undefined;
+  }
+  return result;
+}
+
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "Falha na CLI.");
+  console.error(error instanceof Error ? error.message : "CLI failed.");
   process.exitCode = 1;
 });

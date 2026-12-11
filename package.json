@@ -25,6 +25,9 @@
     "setup": "npm run build && node dist/cli.js setup",
     "server:list": "npm run build && node dist/cli.js server:list",
     "server:add": "npm run build && node dist/cli.js server:add",
+    "server:edit": "npm run build && node dist/cli.js server:edit",
+    "server:import": "npm run build && node dist/cli.js server:import",
+    "server:export": "npm run build && node dist/cli.js server:export",
     "server:remove": "npm run build && node dist/cli.js server:remove",
     "start:windows": "powershell.exe -NoProfile -File scripts/start.ps1",
     "stop:windows": "powershell.exe -NoProfile -File scripts/stop.ps1",
@@ -34,6 +37,7 @@
     "task:remove": "powershell.exe -NoProfile -File scripts/remove-task.ps1"
   },
   "dependencies": {
+    "@clack/prompts": "^1.9.0",
     "better-sqlite3": "^13.2.0",
     "discord.js": "^14.28.1",
     "dotenv": "^16.4.7",
