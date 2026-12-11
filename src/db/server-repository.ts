@@ -13,6 +13,9 @@ type DbRow = {
   host: string;
   public_host: string | null;
   port: number | null;
+  game_port: number | null;
+  game_protocol: "tcp" | "udp";
+  monitoring_port: number | null;
   max_players: number | null;
   estimated_ram_mb: number;
   rcon_port: number | null;
@@ -43,7 +46,9 @@ function mapRow(row: DbRow): ServerRecord {
     environmentReferences: JSON.parse(row.environment_json) as Record<string, string>,
     host: row.host,
     ...(row.public_host === null ? {} : { publicHost: row.public_host }),
-    ...(row.port === null ? {} : { port: row.port }),
+    ...(row.game_port === null && row.port === null ? {} : { gamePort: row.game_port ?? row.port! }),
+    gameProtocol: row.game_protocol ?? (row.adapter === "project-zomboid" ? "udp" : "tcp"),
+    ...(row.monitoring_port === null ? {} : { monitoringPort: row.monitoring_port }),
     ...(row.max_players === null ? {} : { maxPlayers: row.max_players }),
     estimatedRamMb: row.estimated_ram_mb,
     ...(row.rcon_port === null ? {} : { rconPort: row.rcon_port }),
@@ -183,10 +188,11 @@ export class ServerRepository {
         `
       INSERT INTO servers (
         id, name, game, adapter, description, executable_path, working_directory,
-        args_json, host, public_host, port, max_players, estimated_ram_mb, rcon_port, rcon_password_env, environment_json, startup_timeout_seconds,
+        args_json, host, public_host, port, game_port, game_protocol, monitoring_port,
+        max_players, estimated_ram_mb, rcon_port, rcon_password_env, environment_json, startup_timeout_seconds,
         shutdown_input, shutdown_timeout_seconds, auto_shutdown_after_minutes, shutdown_warning_minutes, startup_grace_minutes, enabled, state,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OFFLINE', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OFFLINE', ?, ?)
     `,
       )
       .run(
@@ -200,7 +206,10 @@ export class ServerRepository {
         JSON.stringify(server.args),
         server.host,
         server.publicHost ?? null,
-        server.port ?? null,
+        server.gamePort ?? null,
+        server.gamePort ?? null,
+        server.gameProtocol,
+        server.monitoringPort ?? null,
         server.maxPlayers ?? null,
         server.estimatedRamMb,
         server.rconPort ?? null,
@@ -232,7 +241,8 @@ export class ServerRepository {
       .prepare(
         `
       UPDATE servers SET name = ?, game = ?, adapter = ?, description = ?, executable_path = ?, working_directory = ?,
-        args_json = ?, host = ?, public_host = ?, port = ?, max_players = ?, estimated_ram_mb = ?, rcon_port = ?,
+        args_json = ?, host = ?, public_host = ?, port = ?, game_port = ?, game_protocol = ?, monitoring_port = ?,
+        max_players = ?, estimated_ram_mb = ?, rcon_port = ?,
         rcon_password_env = ?, environment_json = ?, startup_timeout_seconds = ?, shutdown_input = ?,
         shutdown_timeout_seconds = ?, auto_shutdown_after_minutes = ?, shutdown_warning_minutes = ?,
         startup_grace_minutes = ?, enabled = ?, updated_at = ? WHERE id = ?
@@ -248,7 +258,10 @@ export class ServerRepository {
         JSON.stringify(server.args),
         server.host,
         server.publicHost ?? null,
-        server.port ?? null,
+        server.gamePort ?? null,
+        server.gamePort ?? null,
+        server.gameProtocol,
+        server.monitoringPort ?? null,
         server.maxPlayers ?? null,
         server.estimatedRamMb,
         server.rconPort ?? null,

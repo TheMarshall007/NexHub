@@ -12,7 +12,7 @@ export const serverStateSchema = z.enum([
   "UNKNOWN",
 ]);
 
-export const serverConfigSchema = z
+const serverConfigInputSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,47}$/),
     name: z.string().trim().min(1).max(80),
@@ -30,6 +30,10 @@ export const serverConfigSchema = z
     startupGraceMinutes: z.number().int().min(1).max(60).default(10),
     host: z.string().default("127.0.0.1"),
     publicHost: z.string().max(255).optional(),
+    gamePort: z.number().int().min(1).max(65535).optional(),
+    gameProtocol: z.enum(["tcp", "udp"]).optional(),
+    monitoringPort: z.number().int().min(1).max(65535).optional(),
+    /** Legacy JSON/database field. New callers should use gamePort. */
     port: z.number().int().min(1).max(65535).optional(),
     maxPlayers: z.number().int().min(1).max(10000).optional(),
     estimatedRamMb: z.number().int().min(128).max(262144).default(1024),
@@ -101,9 +105,23 @@ export const serverConfigSchema = z
         message: "Informe a porta RCON e o nome da variável local que contém a senha.",
       });
     }
+    if (server.rconPort !== undefined && server.monitoringPort === server.rconPort) {
+      context.addIssue({
+        code: "custom",
+        path: ["monitoringPort"],
+        message: "A porta de monitoramento TCP deve ser diferente da porta administrativa RCON.",
+      });
+    }
   });
 
+export const serverConfigSchema = serverConfigInputSchema.transform(({ port, ...server }) => ({
+  ...server,
+  gamePort: server.gamePort ?? port,
+  gameProtocol: server.gameProtocol ?? (server.adapter === "project-zomboid" ? "udp" : "tcp"),
+}));
+
 export type ServerConfig = z.infer<typeof serverConfigSchema>;
+export type ServerConfigInput = z.input<typeof serverConfigSchema>;
 export type ServerState = z.infer<typeof serverStateSchema>;
 
 export interface ServerRecord extends ServerConfig {

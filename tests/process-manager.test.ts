@@ -30,9 +30,10 @@ describe("managed process launch", () => {
       executablePath: path.join(fixtureRoot, "exit-check.cmd"),
       workingDirectory: fixtureRoot,
       port: 49281,
+      monitoringPort: 49281,
       startupTimeoutSeconds: 5,
     });
-    const manager = new ProcessManager(repository);
+    const manager = new ProcessManager(repository, { processInspector: async () => [] });
     try {
       await manager.start(repository.get("fixture-server")!, "test-user");
       expect(repository.get("fixture-server")?.state).toBe("OFFLINE");
@@ -42,4 +43,171 @@ describe("managed process launch", () => {
       else process.env["DISCORD_TOKEN"] = previousToken;
     }
   }, 10000);
+
+  it("allows a generic adapter without a player port when the process is identifiable", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "portless-server",
+      name: "Server without player port",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: path.join(fixtureRoot, "exit-check.cmd"),
+      workingDirectory: fixtureRoot,
+    });
+    const manager = new ProcessManager(repository, { processInspector: async () => [] });
+    await expect(manager.start(repository.get("portless-server")!, "test-user")).resolves.toBeUndefined();
+    for (let attempt = 0; attempt < 20 && repository.get("portless-server")?.state !== "OFFLINE"; attempt += 1)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(repository.get("portless-server")?.state).toBe("OFFLINE");
+  }, 10000);
+
+  it("reconciles UNKNOWN to offline only after process and configured-port checks pass", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "unknown-server",
+      name: "Unknown fixture",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: path.join(fixtureRoot, "exit-check.cmd"),
+      workingDirectory: fixtureRoot,
+      estimatedRamMb: 128,
+    });
+    repository.setState("unknown-server", "UNKNOWN");
+    const manager = new ProcessManager(repository, {
+      processInspector: async () => [],
+      portProbe: async () => ({ available: true }),
+    });
+    await expect(manager.start(repository.get("unknown-server")!, "test-user")).resolves.toBeUndefined();
+    for (let attempt = 0; attempt < 20 && repository.get("unknown-server")?.state !== "OFFLINE"; attempt += 1)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(repository.get("unknown-server")?.state).toBe("OFFLINE");
+  }, 10000);
+
+  it("uses UDP occupancy only as a conflict and shows the reason", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "pz-udp",
+      name: "PZ UDP fixture",
+      game: "Project Zomboid",
+      adapter: "project-zomboid",
+      executablePath: path.join(fixtureRoot, "exit-check.cmd"),
+      workingDirectory: fixtureRoot,
+      gamePort: 16261,
+      gameProtocol: "udp",
+      estimatedRamMb: 128,
+    });
+    const probes: string[] = [];
+    const manager = new ProcessManager(repository, {
+      processInspector: async () => [],
+      portProbe: async (protocol, port) => {
+        probes.push(`${protocol}:${port}`);
+        return protocol === "udp"
+          ? { available: false, reason: `A porta UDP ${port} está ocupada; ocupação não confirma prontidão.` }
+          : { available: true };
+      },
+    });
+    const server = repository.get("pz-udp")!;
+    const assessment = (await manager.getStartAssessments([server])).get(server.id)!;
+    expect(probes).toContain("udp:16261");
+    expect(probes).not.toContain("tcp:16261");
+    expect(assessment.blockers.join(" ")).toContain("UDP 16261 está ocupada");
+  });
+
+  it("blocks a configured UDP port already assigned to another server", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    const shared = {
+      game: "Project Zomboid",
+      adapter: "project-zomboid" as const,
+      executablePath: path.join(fixtureRoot, "exit-check.cmd"),
+      workingDirectory: fixtureRoot,
+      gamePort: 16261,
+      gameProtocol: "udp" as const,
+      estimatedRamMb: 128,
+    };
+    repository.add({ id: "pz-one", name: "PZ one", ...shared });
+    repository.add({ id: "pz-two", name: "PZ two", ...shared, gamePort: 16262 });
+    const manager = new ProcessManager(repository, {
+      processInspector: async () => [],
+      portProbe: async () => ({ available: true }),
+    });
+    const second = repository.get("pz-two")!;
+    repository.update({ ...second, gamePort: 16261 });
+    const assessment = (await manager.getStartAssessments([repository.get("pz-two")!])).get("pz-two")!;
+    expect(assessment.blockers.join(" ")).toContain("Conflito UDP na porta 16261");
+    expect(assessment.blockers.join(" ")).toContain("PZ one");
+  });
+
+  it("blocks when process identity cannot be checked or matches an existing instance", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "identified-server",
+      name: "Identified fixture",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: path.join(fixtureRoot, "exit-check.cmd"),
+      workingDirectory: fixtureRoot,
+      estimatedRamMb: 128,
+    });
+    const server = repository.get("identified-server")!;
+    repository.setState(server.id, "UNKNOWN");
+    const unknownManager = new ProcessManager(repository, {
+      processInspector: async () => {
+        throw new Error("permission denied");
+      },
+    });
+    expect(
+      (await unknownManager.getStartAssessments([repository.get(server.id)!])).get(server.id)?.blockers.join(" "),
+    ).toContain("verificar os processos existentes");
+
+    const processManager = new ProcessManager(repository, {
+      processInspector: async () => [
+        {
+          pid: 9001,
+          executablePath: "C:\\Windows\\System32\\cmd.exe",
+          commandLine: `cmd.exe /c \"${server.executablePath}\"`,
+          workingDirectory: null,
+        },
+      ],
+    });
+    expect((await processManager.getStartAssessments([server])).get(server.id)?.blockers.join(" ")).toContain(
+      "processo 9001 corresponde",
+    );
+  });
+
+  it("explains memory reserved, requested RAM, and the configured free-memory floor", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "large-server",
+      name: "Large fixture",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: path.join(fixtureRoot, "exit-check.cmd"),
+      workingDirectory: fixtureRoot,
+      estimatedRamMb: 262144,
+    });
+    const server = repository.get("large-server")!;
+    const manager = new ProcessManager(repository, { processInspector: async () => [] });
+    const assessment = (await manager.getStartAssessments([server])).get(server.id)!;
+    expect(assessment.blockers.join(" ")).toContain("Memória insuficiente");
+    expect(assessment.resources.requestedRamMb).toBe(262144);
+    expect(assessment.resources.remainingAfterStartMb).toBeLessThan(assessment.resources.minimumFreeMemoryMb);
+  });
 });

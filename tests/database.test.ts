@@ -33,6 +33,32 @@ describe("SQLite server persistence", () => {
     expect(servers.get("test-server")?.state).toBe("RUNNING");
   });
 
+  it("migrates legacy connection ports without losing existing rows", () => {
+    const database = new Database(":memory:");
+    openDatabases.push(database);
+    database.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT;
+      INSERT INTO schema_migrations(version, applied_at) VALUES
+        (1, 'fixture'), (2, 'fixture'), (3, 'fixture'), (4, 'fixture'), (5, 'fixture');
+      CREATE TABLE servers (id TEXT PRIMARY KEY, adapter TEXT NOT NULL, port INTEGER) STRICT;
+      INSERT INTO servers(id, adapter, port) VALUES ('legacy-pz', 'project-zomboid', 16261), ('legacy-generic', 'generic', 27016);
+    `);
+    migrateDatabase(database);
+    const rows = database
+      .prepare("SELECT id, port, game_port, game_protocol, monitoring_port FROM servers ORDER BY id")
+      .all() as {
+      id: string;
+      port: number;
+      game_port: number;
+      game_protocol: string;
+      monitoring_port: number | null;
+    }[];
+    expect(rows).toEqual([
+      { id: "legacy-generic", port: 27016, game_port: 27016, game_protocol: "tcp", monitoring_port: 27016 },
+      { id: "legacy-pz", port: 16261, game_port: 16261, game_protocol: "udp", monitoring_port: null },
+    ]);
+  });
+
   it("enforces unique IDs and accepts audit events", () => {
     const servers = repository();
     const record = {

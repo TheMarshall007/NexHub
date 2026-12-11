@@ -35,7 +35,7 @@ async function fixture() {
   migrateDatabase(database);
   const repository = new ServerRepository(database);
   const service = new ServerService(repository, [path.resolve("tests/fixtures")]);
-  const processManager = new ProcessManager(repository);
+  const processManager = new ProcessManager(repository, { processInspector: async () => [] });
   const app = await buildAdminApi({
     repository,
     service,
@@ -158,6 +158,38 @@ describe("local admin authentication and API security", () => {
         (await app.inject({ method: "GET", url: "/api/servers", headers: { host, cookie: session.cookie } }))
           .statusCode,
       ).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("returns player protocol, monitoring, and RCON fields without a legacy connection port", async () => {
+    const { app } = await fixture();
+    try {
+      const session = await authenticated(app);
+      const headers = { host, origin, cookie: session.cookie, "x-csrf-token": session.csrf };
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/servers",
+        headers,
+        payload: {
+          id: "pz-separated",
+          name: "PZ separated ports",
+          game: "Project Zomboid",
+          adapter: "project-zomboid",
+          executablePath: path.resolve("tests/fixtures/exit-check.cmd"),
+          workingDirectory: path.resolve("tests/fixtures"),
+          gamePort: 16261,
+          gameProtocol: "udp",
+          monitoringPort: 16262,
+          rconPort: 27015,
+          rconPasswordEnv: "PZ_TEST_RCON",
+        },
+      });
+      expect(created.statusCode).toBe(201);
+      const result = created.json<{ server: Record<string, unknown> }>().server;
+      expect(result).toMatchObject({ gamePort: 16261, gameProtocol: "udp", monitoringPort: 16262, rconPort: 27015 });
+      expect(result).not.toHaveProperty("port");
     } finally {
       await app.close();
     }

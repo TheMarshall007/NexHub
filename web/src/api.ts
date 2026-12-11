@@ -2,6 +2,11 @@ export interface HostSnapshot {
   cpuPercent: number;
   totalMemoryMb: number;
   freeMemoryMb: number;
+  minimumFreeMemoryMb: number;
+  reservedForStartupMb: number;
+  requestedRamMb: number;
+  remainingAfterStartMb: number;
+  availableForNewStartMb: number;
   freeDiskMb: number;
   uptimeSeconds: number;
 }
@@ -23,7 +28,9 @@ export interface ServerItem {
   startupGraceMinutes: number;
   host: string;
   publicHost?: string;
-  port?: number;
+  gamePort?: number;
+  gameProtocol: "tcp" | "udp";
+  monitoringPort?: number;
   maxPlayers?: number;
   estimatedRamMb: number;
   rconPort?: number;
@@ -37,6 +44,8 @@ export interface ServerItem {
   managed: boolean;
   supportsShutdown: boolean;
   maintenance: { enabled: boolean; reason: string; updatedAt: string };
+  startBlockers: string[];
+  startResources: Omit<HostSnapshot, "cpuPercent" | "uptimeSeconds"> | null;
 }
 
 export interface Overview {

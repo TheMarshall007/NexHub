@@ -53,30 +53,40 @@ npm.cmd start
 
 Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o ServerDock e rode `npm.cmd run web:token`; isso invalida sess?es existentes. Para desenvolvimento, `npm.cmd run dev` serve a interface em `http://127.0.0.1:5173` e a API em `127.0.0.1:3210`.
 
-O painel permite administrar cadastros, caminhos autorizados, manuten??o, consulta dispon?vel de jogadores, auditoria e estado da integra??o Discord. O in?cio de um servidor exige porta TCP cadastrada e uma verifica??o local de porta livre. Cadastros e configura??es s?o compartilhados com a CLI e o bot. Senhas RCON e valores secretos nunca s?o devolvidos ? interface.
+O painel administra cadastros, diretórios autorizados, manutenção, consulta de jogadores, auditoria e estado do Discord. Os cadastros são compartilhados com CLI e bot; valores secretos não são devolvidos à interface.
 
 `WEB_ADMIN_ENABLED=false` desativa o painel. `WEB_ADMIN_PORT` muda a porta local (1024?65535; padr?o 3210). Fa?a `npm.cmd run setup` antes de registrar o aplicativo no Agendador do Windows, para criar e guardar o token em um terminal vis?vel.
 
 ## Variáveis de ambiente
 
-| Variável                            | Uso                                                               |
-| ----------------------------------- | ----------------------------------------------------------------- |
-| `DISCORD_TOKEN`                     | Token secreto do bot.                                             |
-| `DISCORD_APPLICATION_ID`            | ID da aplicação usado para registrar comandos.                    |
-| `DISCORD_GUILD_ID`                  | Único servidor Discord autorizado.                                |
-| `DISCORD_STATUS_CHANNEL_ID`         | Canal de texto para o painel persistente.                         |
-| `DISCORD_PLAYER_ROLE_IDS`           | Cargos que podem solicitar inicialização.                         |
-| `DISCORD_MANAGER_ROLE_IDS`          | Cargos administrativos para parar/reiniciar e comandos `/admin`.  |
-| `DISCORD_ADMIN_USER_IDS`            | IDs de usuários administradores.                                  |
-| `ALLOWED_SERVER_ROOTS`              | Raízes locais permitidas, separadas por `;` no Windows.           |
-| `DATA_DIR`                          | Diretório de banco, PID e backups.                                |
-| `HOST_MIN_FREE_MEMORY_MB`           | RAM mínima que deve continuar livre depois da reserva estimada.   |
-| `HOST_MAX_SERVERS`                  | Limite de instâncias ativas/inicializando, de 1 a 24.             |
-| `HOST_MIN_FREE_DISK_GB`             | Espaço livre mínimo no volume onde está o diretório de dados.     |
-| `PANEL_UPDATE_SECONDS`              | Intervalo do painel, de 15 a 3600 segundos; padrão 60.            |
-| Variável RCON escolhida no cadastro | Senha RCON da instância PZ. Só o nome da variável fica no SQLite. |
+| Variável                            | Uso                                                                                                        |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `DISCORD_TOKEN`                     | Token secreto do bot.                                                                                      |
+| `DISCORD_APPLICATION_ID`            | ID da aplicação usado para registrar comandos.                                                             |
+| `DISCORD_GUILD_ID`                  | Único servidor Discord autorizado.                                                                         |
+| `DISCORD_STATUS_CHANNEL_ID`         | Canal de texto para o painel persistente.                                                                  |
+| `DISCORD_PLAYER_ROLE_IDS`           | Cargos que podem solicitar inicialização.                                                                  |
+| `DISCORD_MANAGER_ROLE_IDS`          | Cargos administrativos para parar/reiniciar e comandos `/admin`.                                           |
+| `DISCORD_ADMIN_USER_IDS`            | IDs de usuários administradores.                                                                           |
+| `ALLOWED_SERVER_ROOTS`              | Raízes locais permitidas, separadas por `;` no Windows.                                                    |
+| `DATA_DIR`                          | Diretório de banco, PID e backups.                                                                         |
+| `HOST_MIN_FREE_MEMORY_MB`           | RAM mínima que deve continuar livre depois das reservas de inicialização e da estimativa do novo servidor. |
+| `HOST_MAX_SERVERS`                  | Limite de instâncias ativas/inicializando, de 1 a 24.                                                      |
+| `HOST_MIN_FREE_DISK_GB`             | Espaço livre mínimo no volume onde está o diretório de dados.                                              |
+| `PANEL_UPDATE_SECONDS`              | Intervalo do painel, de 15 a 3600 segundos; padrão 60.                                                     |
+| Variável RCON escolhida no cadastro | Senha RCON da instância PZ. Só o nome da variável fica no SQLite.                                          |
 
 O `.env` está ignorado pelo Git. Não passe a senha RCON pelo Discord. No cadastro local, informe o nome da variável (por exemplo `PZ_NOVO_MUNDO_RCON_PASSWORD`) e coloque o valor secreto somente no `.env`.
+
+## Portas e verificação de início
+
+`gamePort` e `gameProtocol` descrevem o endpoint de conexão dos jogadores (TCP ou UDP). `monitoringPort` é uma porta TCP opcional para sondar o serviço depois de confirmar o processo gerenciado. `rconPort` é somente a porta administrativa RCON TCP; ela nunca é exibida como endereço de jogadores.
+
+Na migração do banco, o antigo campo `port` é copiado para `gamePort`; cadastros PZ recebem protocolo UDP e os demais TCP. Para preservar a sonda existente, cadastros genéricos também recebem o antigo valor em `monitoringPort`; os dois campos podem ser ajustados separadamente. Cadastros, histórico e arquivos existentes não são apagados. A migração é versionada e ocorre quando o ServerDock abre o banco.
+
+Antes de iniciar, o ServerDock identifica processos pelas configurações cadastradas, verifica conflitos entre portas e tenta reservar localmente cada endpoint TCP/UDP configurado. Uma porta UDP ocupada bloqueia o início, mas não significa que o jogo esteja pronto. PZ usa uma resposta RCON autenticada para confirmar disponibilidade administrativa quando RCON está configurado. Adaptadores sem sonda específica ficam `RUNNING` enquanto o processo gerenciado existe; não são apresentados como `ONLINE` sem confirmação.
+
+A avaliação de memória mostra RAM livre, memória estimada para a inicialização, reservas de outras inicializações e o mínimo que deve permanecer livre. O início é bloqueado quando o cálculo (`livre - reservas - estimativa`) fica abaixo desse mínimo, quando há conflito de porta, processo correspondente ou quando não é possível verificar processos/recursos com segurança.
 
 ## Cadastrar um servidor
 

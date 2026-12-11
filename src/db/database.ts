@@ -176,6 +176,38 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(6)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      const columns = new Set(
+        (database.prepare("PRAGMA table_info(servers)").all() as { name: string }[]).map((row) => row.name),
+      );
+      const additions: [string, string][] = [
+        ["game_port", "INTEGER"],
+        ["game_protocol", "TEXT NOT NULL DEFAULT 'tcp'"],
+        ["monitoring_port", "INTEGER"],
+      ];
+      for (const [name, definition] of additions)
+        if (!columns.has(name)) database.exec(`ALTER TABLE servers ADD COLUMN ${name} ${definition}`);
+      database.exec(`
+        UPDATE servers
+        SET game_port = COALESCE(game_port, port),
+            game_protocol = CASE WHEN adapter = 'project-zomboid' THEN 'udp' ELSE 'tcp' END,
+            monitoring_port = COALESCE(
+              monitoring_port,
+              CASE WHEN adapter = 'generic' THEN port ELSE NULL END
+            )
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (6, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

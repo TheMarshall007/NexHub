@@ -101,9 +101,9 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       }
 
       if (interaction.commandName === "host") {
-        const host = await getHostSnapshot();
+        const [host, resources] = await Promise.all([getHostSnapshot(), processManager.getResourceSnapshot()]);
         await interaction.reply({
-          content: `Host disponível · CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb}/${host.totalMemoryMb} MB · disco livre ${host.freeDiskMb} MB · ${processManager.activeCount} processos gerenciados.`,
+          content: `Host disponível · CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb}/${host.totalMemoryMb} MB · ${resources.reservedForStartupMb} MB reservados para inicializações · mínimo livre ${resources.minimumFreeMemoryMb} MB · ${resources.availableForNewStartMb} MB disponíveis para novas inicializações · disco livre ${host.freeDiskMb} MB · ${processManager.activeCount} processos gerenciados.`,
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -141,7 +141,7 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       }
       if (interaction.commandName === "status") {
         await interaction.reply({
-          content: `**${server.name}** — ${server.state}\nJogo: ${server.game}${server.port ? `\nConexão: ${server.host}:${server.port}` : "\nConexão: não configurada"}`,
+          content: `**${server.name}** — ${server.state}\nJogo: ${server.game}${server.gamePort ? `\nConexão: ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : "\nConexão: não configurada"}`,
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -149,8 +149,8 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       if (interaction.commandName === "connect") {
         const address = server.publicHost ?? server.host;
         await interaction.reply({
-          content: server.port
-            ? `**${server.name}**\nEndereço: \`${address}:${server.port}\``
+          content: server.gamePort
+            ? `**${server.name}**\nEndereço: \`${address}:${server.gamePort}/${server.gameProtocol.toUpperCase()}\``
             : "As informações de conexão não foram cadastradas.",
           flags: MessageFlags.Ephemeral,
         });
@@ -252,7 +252,13 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
         .setTitle(server.name)
         .setDescription(`${server.game} · ${server.state}`)
         .addFields(
-          { name: "Conexão", value: server.port ? `${server.host}:${server.port}` : "Não configurada", inline: true },
+          {
+            name: "Conexão",
+            value: server.gamePort
+              ? `${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}`
+              : "Não configurada",
+            inline: true,
+          },
           { name: "Jogadores", value: "Não suportado por este adaptador", inline: true },
         );
       const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -345,13 +351,13 @@ async function updatePanel(
     }
     const textChannel = channel as TextChannel | NewsChannel;
     const servers = repository.list().slice(0, 24);
-    const host = await getHostSnapshot();
+    const [host, resources] = await Promise.all([getHostSnapshot(), processManager.getResourceSnapshot()]);
     const embed = new EmbedBuilder()
       .setTitle("ServerDock · servidores")
       .setColor(0x3273dc)
       .setDescription(
         [
-          `Host: CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb} / ${host.totalMemoryMb} MB · disco livre ${host.freeDiskMb} MB`,
+          `Host: CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb} / ${host.totalMemoryMb} MB · ${resources.reservedForStartupMb} MB reservados para inicializações · mínimo livre ${resources.minimumFreeMemoryMb} MB · ${resources.availableForNewStartMb} MB de margem disponível · disco livre ${host.freeDiskMb} MB`,
           `Instâncias gerenciadas: ${processManager.activeCount} · Uptime do host: ${Math.floor(host.uptimeSeconds / 3600)} h`,
           `Verificado: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}`,
         ].join("\n"),
@@ -359,7 +365,7 @@ async function updatePanel(
     for (const server of servers) {
       embed.addFields({
         name: `${server.name} · ${server.state}`,
-        value: `${server.game}${server.port ? ` · ${server.host}:${server.port}` : ""}\nJogadores: não suportado · RAM estimada: ${server.estimatedRamMb} MB`,
+        value: `${server.game}${server.gamePort ? ` · ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : ""}\nJogadores: não suportado · reserva estimada na inicialização: ${server.estimatedRamMb} MB`,
         inline: true,
       });
     }

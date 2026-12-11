@@ -8,14 +8,20 @@ export class GenericGameAdapter implements GameAdapter {
     return {
       playerList: false,
       gracefulShutdown: Boolean(config.shutdownInput),
-      readinessProbe: true,
+      readinessProbe: config.monitoringPort !== undefined,
       rcon: false,
     } as const;
   }
 
   async checkReadiness(config: ServerConfig) {
-    const port = config.port;
-    if (port === undefined) return { ready: false, source: "unknown" as const, detail: "Porta não configurada." };
+    const port = config.monitoringPort;
+    if (port === undefined)
+      return {
+        ready: false,
+        source: "unknown" as const,
+        detail:
+          "Porta de monitoramento TCP não configurada; o processo permanece como RUNNING, sem confirmação ONLINE.",
+      };
     return new Promise<{ ready: boolean; source: "tcp"; detail?: string }>((resolve) => {
       const socket = new Socket();
       const timer = setTimeout(() => {

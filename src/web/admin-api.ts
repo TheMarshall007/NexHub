@@ -12,6 +12,7 @@ import { config } from "../config.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { normalizeUserPath } from "../security/paths.js";
 import { ProcessManager } from "../services/process-manager.js";
+import type { ServerStartAssessment } from "../services/process-manager.js";
 import { ServerService } from "../services/server-service.js";
 import { initializeWebToken, loadWebAuth } from "./auth.js";
 import { z } from "zod";
@@ -55,7 +56,7 @@ function loopback(remoteAddress: string | undefined): boolean {
   return remoteAddress === "127.0.0.1" || remoteAddress === "::1" || remoteAddress === "::ffff:127.0.0.1";
 }
 
-function serverView(server: ServerRecord, options: AdminApiOptions) {
+function serverView(server: ServerRecord, options: AdminApiOptions, startAssessment?: ServerStartAssessment) {
   return {
     ...server,
     createdAt: server.createdAt,
@@ -64,7 +65,14 @@ function serverView(server: ServerRecord, options: AdminApiOptions) {
     managed: options.processManager.isManaged(server.id),
     supportsShutdown: options.processManager.supportsShutdown(server),
     maintenance: options.repository.getMaintenance(server.id) ?? { enabled: false, reason: "", updatedAt: "" },
+    startBlockers: startAssessment?.blockers ?? [],
+    startResources: startAssessment?.resources ?? null,
   };
+}
+
+async function assessedServerViews(servers: readonly ServerRecord[], options: AdminApiOptions) {
+  const assessments = await options.processManager.getStartAssessments(servers);
+  return servers.map((server) => serverView(server, options, assessments.get(server.id)));
 }
 
 function csrfFrom(request: FastifyRequest): string | undefined {
@@ -207,15 +215,23 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     return reply.code(204).send();
   });
 
-  app.get("/api/overview", { preHandler: adminPreHandler }, async () => ({
-    servers: options.repository.list().map((server) => serverView(server, options)),
-    host: await getHostSnapshot(),
-    managedCount: options.processManager.activeCount,
-    discord: options.discordStatus?.() ?? { configured: false, connected: false, user: null },
-  }));
+  app.get("/api/overview", { preHandler: adminPreHandler }, async () => {
+    const servers = options.repository.list();
+    const [serverViews, host, resources] = await Promise.all([
+      assessedServerViews(servers, options),
+      getHostSnapshot(),
+      options.processManager.getResourceSnapshot(),
+    ]);
+    return {
+      servers: serverViews,
+      host: { ...host, ...resources },
+      managedCount: options.processManager.activeCount,
+      discord: options.discordStatus?.() ?? { configured: false, connected: false, user: null },
+    };
+  });
 
   app.get("/api/servers", { preHandler: adminPreHandler }, async () => ({
-    servers: options.repository.list().map((server) => serverView(server, options)),
+    servers: await assessedServerViews(options.repository.list(), options),
   }));
   app.post("/api/servers", { preHandler: adminPreHandler }, async (request, reply) => {
     const input = serverWriteSchema.safeParse(request.body);
@@ -297,7 +313,10 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     return { server: serverView(options.repository.get(id)!, options) };
   });
 
-  app.get("/api/host", { preHandler: adminPreHandler }, async () => getHostSnapshot());
+  app.get("/api/host", { preHandler: adminPreHandler }, async () => ({
+    ...(await getHostSnapshot()),
+    ...(await options.processManager.getResourceSnapshot()),
+  }));
   app.get("/api/logs", { preHandler: adminPreHandler }, async (request) => {
     const limit = Number((request.query as { limit?: string }).limit ?? 100);
     return { audit: options.repository.listAudit(limit), sessions: options.repository.listSessions(limit) };

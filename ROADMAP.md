@@ -4,6 +4,8 @@
 
 - Cadastro local SQLite, migracoes, backup e validacao de caminhos reais contra raizes permitidas.
 - CLI interativa com @clack/prompts, validacao campo a campo, correcao isolada, revisao, cancelamento sem gravacao, ID sugerido, caminho entre aspas, diretoria de trabalho sugerido, edicao e JSON seguro de import/export.
+- Portas de jogadores TCP/UDP separadas de monitoramento TCP e RCON; migração retrocompatível de `port` legado, verificação local de conflitos e processos por configuração.
+- Bloqueios de início com justificativas de processo/porta/memória; painel mostra reserva de inicialização e margem acima do mínimo livre.
 - Adaptadores generico e Project Zomboid com Source RCON opcional; encerramento generico por linha stdin e desligamento PZ por inatividade conservador.
 - Bot Gateway restrito a uma guild, verificacao de cargos/usuarios, slash commands e painel persistente.
 - Metricas basicas do host, auditoria, limites iniciais de memoria/disco e concorrencia de inicializacao.

@@ -42,10 +42,12 @@ const labels: Partial<Record<Key, string>> = {
   startupGraceMinutes: "Carência após início (min)",
   host: "Host local",
   publicHost: "Host público (opcional)",
-  port: "Porta do jogo (opcional)",
+  gamePort: "Porta de conexão dos jogadores (opcional)",
+  gameProtocol: "Protocolo de conexão dos jogadores",
+  monitoringPort: "Porta TCP de monitoramento (opcional)",
   maxPlayers: "Limite de jogadores (opcional)",
   estimatedRamMb: "RAM estimada (MB)",
-  rconPort: "Porta RCON (opcional)",
+  rconPort: "Porta administrativa RCON TCP (opcional)",
   rconPasswordEnv: "Nome da variável de ambiente da senha RCON (opcional)",
   startupTimeoutSeconds: "Timeout de início (s)",
   enabled: "Servidor habilitado",
@@ -68,7 +70,9 @@ const visibleFields: Key[] = [
   "startupGraceMinutes",
   "host",
   "publicHost",
-  "port",
+  "gamePort",
+  "gameProtocol",
+  "monitoringPort",
   "maxPlayers",
   "estimatedRamMb",
   "rconPort",
@@ -164,6 +168,8 @@ export async function runServerWizard(
       return false;
     }
     draft = updateDraftField(draft, key, answer);
+    if (key === "adapter")
+      draft = updateDraftField(draft, "gameProtocol", answer === "project-zomboid" ? "udp" : "tcp");
     return true;
   };
 
@@ -194,6 +200,11 @@ export async function runServerWizard(
         });
       case "adapter":
         return askSelect(key, adapterOptions);
+      case "gameProtocol":
+        return askSelect(key, [
+          { value: "tcp", label: "TCP" },
+          { value: "udp", label: "UDP" },
+        ]);
       case "enabled":
         return askSelect(key, [
           { value: true, label: "Sim" },
@@ -265,7 +276,8 @@ export async function runServerWizard(
         return askText(key, numberParser(1, 30));
       case "startupGraceMinutes":
         return askText(key, numberParser(1, 60));
-      case "port":
+      case "gamePort":
+      case "monitoringPort":
         return askText(key, numberParser(1, 65535, true), "- para omitir");
       case "maxPlayers":
         return askText(key, numberParser(1, 10000, true), "- para omitir");

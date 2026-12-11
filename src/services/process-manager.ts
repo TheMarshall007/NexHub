@@ -10,14 +10,50 @@ import { ProjectZomboidAdapter } from "../adapters/project-zomboid-adapter.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { ServerRepository } from "../db/server-repository.js";
 import { resolveAuthorizedPath } from "../security/paths.js";
-import { isLoopbackPortOpen } from "../security/local-port.js";
+import { probeLocalPort, type LocalPortProbe, type PortProtocol } from "../security/local-port.js";
 import { logger } from "../logging/logger.js";
+import {
+  findConfiguredProcesses,
+  couldBeConfiguredProcessWithoutCommandLine,
+  inspectProcesses,
+  type ProcessIdentity,
+  type ProcessInspector,
+} from "./process-inspector.js";
+
+export interface StartResourceAssessment {
+  freeMemoryMb: number;
+  totalMemoryMb: number;
+  minimumFreeMemoryMb: number;
+  reservedForStartupMb: number;
+  requestedRamMb: number;
+  remainingAfterStartMb: number;
+  availableForNewStartMb: number;
+  freeDiskMb: number;
+  minimumFreeDiskMb: number;
+}
+
+export interface ServerStartAssessment {
+  blockers: string[];
+  resources: StartResourceAssessment;
+}
+
+export interface ProcessManagerOptions {
+  processInspector?: ProcessInspector;
+  portProbe?: (protocol: PortProtocol, port: number) => Promise<LocalPortProbe>;
+}
+
+interface PortBinding {
+  protocol: PortProtocol;
+  port: number;
+  purpose: string;
+}
 
 export class ProcessManager {
   private readonly processes = new Map<string, ChildProcess>();
   private readonly reservations = new Map<string, number>();
   private readonly sessions = new Map<string, number>();
   private readonly pendingStarts = new Set<string>();
+  private readonly pendingRam = new Map<string, number>();
   private readonly pendingStops = new Set<string>();
   private readonly lastStartRequest = new Map<string, number>();
   private readonly adapters = new Map<string, GameAdapter>([
@@ -25,7 +61,16 @@ export class ProcessManager {
     ["project-zomboid", new ProjectZomboidAdapter()],
   ]);
 
-  constructor(private readonly repository: ServerRepository) {}
+  private readonly processInspector: ProcessInspector;
+  private readonly portProbe: (protocol: PortProtocol, port: number) => Promise<LocalPortProbe>;
+
+  constructor(
+    private readonly repository: ServerRepository,
+    options: ProcessManagerOptions = {},
+  ) {
+    this.processInspector = options.processInspector ?? inspectProcesses;
+    this.portProbe = options.portProbe ?? probeLocalPort;
+  }
 
   isManaged(id: string): boolean {
     const process = this.processes.get(id);
@@ -34,6 +79,163 @@ export class ProcessManager {
 
   get activeCount(): number {
     return [...this.processes.values()].filter((child) => child.exitCode === null).length;
+  }
+
+  async getStartAssessments(servers: readonly ServerRecord[]): Promise<Map<string, ServerStartAssessment>> {
+    let host: Awaited<ReturnType<typeof getHostSnapshot>> | undefined;
+    let processes: ProcessIdentity[] | undefined;
+    let hostError: string | undefined;
+    let processError: string | undefined;
+    try {
+      host = await getHostSnapshot();
+    } catch {
+      hostError = "Não foi possível medir os recursos do host; a inicialização foi bloqueada por segurança.";
+    }
+    try {
+      processes = await this.processInspector();
+    } catch {
+      processError = "Não foi possível verificar os processos existentes; a inicialização foi bloqueada por segurança.";
+    }
+    const configured = this.repository.list();
+    const assessments = await Promise.all(
+      servers.map(async (server) => {
+        const blockers: string[] = [];
+        if (!server.enabled) blockers.push("Cadastro desabilitado.");
+        if (server.state !== "OFFLINE" && server.state !== "ERROR" && server.state !== "UNKNOWN")
+          blockers.push(`Estado ${server.state} não permite iniciar até reconciliação local.`);
+        if (server.state === "UNKNOWN" && processError)
+          blockers.push("O estado persistido é UNKNOWN e a consulta de processos falhou; não é seguro reconciliar.");
+        if (this.isManaged(server.id)) blockers.push("Já existe um processo gerenciado para esta instância.");
+        const lastStart = this.lastStartRequest.get(server.id);
+        if (lastStart !== undefined && Date.now() - lastStart < 10_000)
+          blockers.push("Aguarde alguns segundos antes de repetir uma solicitação de início.");
+        if (processError) blockers.push(processError);
+
+        if (processes) {
+          for (const candidate of configured) {
+            for (const match of findConfiguredProcesses(candidate, processes)) {
+              blockers.push(
+                candidate.id === server.id
+                  ? `O processo ${match.pid} corresponde a esta configuração; a instância já pode estar em execução.`
+                  : `O processo ${match.pid} corresponde ao servidor cadastrado "${candidate.name}".`,
+              );
+            }
+            for (const candidateProcess of processes.filter((processInfo) =>
+              couldBeConfiguredProcessWithoutCommandLine(candidate, processInfo),
+            )) {
+              blockers.push(
+                `O processo ${candidateProcess.pid} pode corresponder a "${candidate.name}", mas a linha de comando não está acessível; não é seguro confirmar que pode iniciar.`,
+              );
+            }
+          }
+        }
+
+        const bindings = this.bindingsFor(server);
+        const unique = new Map(bindings.map((binding) => [`${binding.protocol}:${binding.port}`, binding]));
+        for (const binding of unique.values()) {
+          for (const other of configured) {
+            if (other.id === server.id) continue;
+            const collision = this.bindingsFor(other).find(
+              (candidate) => candidate.protocol === binding.protocol && candidate.port === binding.port,
+            );
+            if (collision)
+              blockers.push(
+                `Conflito ${binding.protocol.toUpperCase()} na porta ${binding.port}: também configurada para "${other.name}" (${collision.purpose}).`,
+              );
+          }
+          try {
+            const probe = await this.portProbe(binding.protocol, binding.port);
+            if (!probe.available)
+              blockers.push(
+                probe.reason ??
+                  `A porta ${binding.protocol.toUpperCase()} ${binding.port} está ocupada; ocupação não confirma que o jogo esteja pronto.`,
+              );
+          } catch {
+            blockers.push(
+              `Não foi possível verificar a porta ${binding.protocol.toUpperCase()} ${binding.port}; início bloqueado por segurança.`,
+            );
+          }
+        }
+
+        if (
+          server.adapter === "project-zomboid" &&
+          server.rconPort &&
+          server.rconPasswordEnv &&
+          !process.env[server.rconPasswordEnv]
+        ) {
+          blockers.push(`RCON está configurado, mas a variável ${server.rconPasswordEnv} não contém uma senha local.`);
+        }
+        if (server.adapter === "project-zomboid" && server.rconPort && server.rconPasswordEnv) {
+          const adapter = this.adapters.get(server.adapter);
+          if (process.env[server.rconPasswordEnv] && adapter && (await adapter.checkReadiness(server)).ready)
+            blockers.push("RCON autenticado respondeu para esta configuração; a instância já está em execução.");
+        }
+
+        const reservedForStartupMb =
+          [...this.reservations.values()].reduce((sum, amount) => sum + amount, 0) +
+          [...this.pendingRam.entries()]
+            .filter(([id]) => id !== server.id)
+            .reduce((sum, [, amount]) => sum + amount, 0);
+        const resources: StartResourceAssessment = {
+          freeMemoryMb: host?.freeMemoryMb ?? 0,
+          totalMemoryMb: host?.totalMemoryMb ?? 0,
+          minimumFreeMemoryMb: config.minFreeMemoryMb,
+          reservedForStartupMb,
+          requestedRamMb: server.estimatedRamMb,
+          remainingAfterStartMb: (host?.freeMemoryMb ?? 0) - reservedForStartupMb - server.estimatedRamMb,
+          availableForNewStartMb: Math.max(
+            0,
+            (host?.freeMemoryMb ?? 0) - reservedForStartupMb - config.minFreeMemoryMb,
+          ),
+          freeDiskMb: host?.freeDiskMb ?? 0,
+          minimumFreeDiskMb: config.minFreeDiskGb * 1024,
+        };
+        if (hostError) blockers.push(hostError);
+        else if (resources.remainingAfterStartMb < resources.minimumFreeMemoryMb)
+          blockers.push(
+            `Memória insuficiente: ${resources.freeMemoryMb} MB livres − ${resources.reservedForStartupMb} MB reservados − ${resources.requestedRamMb} MB desta instância = ${resources.remainingAfterStartMb} MB; mínimo livre: ${resources.minimumFreeMemoryMb} MB.`,
+          );
+        if (!hostError && resources.freeDiskMb < resources.minimumFreeDiskMb)
+          blockers.push(
+            `Espaço em disco insuficiente: ${resources.freeDiskMb} MB livres; mínimo configurado: ${resources.minimumFreeDiskMb} MB.`,
+          );
+        const activeOthers = this.activeCount + [...this.pendingStarts].filter((id) => id !== server.id).length;
+        if (activeOthers >= config.maxServers)
+          blockers.push(`Limite de ${config.maxServers} servidores ativos ou inicializando atingido.`);
+        return [server.id, { blockers: [...new Set(blockers)], resources }] as [string, ServerStartAssessment];
+      }),
+    );
+    return new Map(assessments);
+  }
+
+  async getResourceSnapshot(): Promise<StartResourceAssessment> {
+    const host = await getHostSnapshot();
+    const reservedForStartupMb =
+      [...this.reservations.values()].reduce((sum, amount) => sum + amount, 0) +
+      [...this.pendingRam.values()].reduce((sum, amount) => sum + amount, 0);
+    return {
+      freeMemoryMb: host.freeMemoryMb,
+      totalMemoryMb: host.totalMemoryMb,
+      minimumFreeMemoryMb: config.minFreeMemoryMb,
+      reservedForStartupMb,
+      requestedRamMb: 0,
+      remainingAfterStartMb: host.freeMemoryMb - reservedForStartupMb,
+      availableForNewStartMb: Math.max(0, host.freeMemoryMb - reservedForStartupMb - config.minFreeMemoryMb),
+      freeDiskMb: host.freeDiskMb,
+      minimumFreeDiskMb: config.minFreeDiskGb * 1024,
+    };
+  }
+
+  private bindingsFor(server: ServerRecord): PortBinding[] {
+    return [
+      ...(server.gamePort === undefined
+        ? []
+        : [{ protocol: server.gameProtocol, port: server.gamePort, purpose: "conexão de jogadores" }]),
+      ...(server.monitoringPort === undefined
+        ? []
+        : [{ protocol: "tcp" as const, port: server.monitoringPort, purpose: "monitoramento TCP" }]),
+      ...(server.rconPort === undefined ? [] : [{ protocol: "tcp" as const, port: server.rconPort, purpose: "RCON" }]),
+    ];
   }
 
   async getPlayers(server: ServerRecord): Promise<string[] | null> {
@@ -64,44 +266,24 @@ export class ProcessManager {
     if (active + this.pendingStarts.size >= config.maxServers) {
       throw new Error(`Limite de ${config.maxServers} servidores ativos ou inicializando atingido.`);
     }
-    this.lastStartRequest.set(server.id, Date.now());
     this.pendingStarts.add(server.id);
+    this.pendingRam.set(server.id, server.estimatedRamMb);
     try {
+      const assessment = (await this.getStartAssessments([server])).get(server.id)!;
+      if (assessment.blockers.length) {
+        throw new Error(assessment.blockers.join("\n"));
+      }
+      this.lastStartRequest.set(server.id, Date.now());
       await this.startUnlocked(server, actorId);
     } finally {
       this.pendingStarts.delete(server.id);
+      this.pendingRam.delete(server.id);
     }
   }
 
   private async startUnlocked(server: ServerRecord, actorId: string | null): Promise<void> {
-    if (!server.enabled) throw new Error("Este servidor está desabilitado.");
-    if (!server.port)
-      throw new Error("Cadastre a porta TCP local do jogo antes de iniciar, para detectar processos existentes.");
-    if (await isLoopbackPortOpen(server.port)) {
-      throw new Error(
-        `A porta local ${server.port} jÃ¡ aceita conexÃµes. O inÃ­cio foi bloqueado para evitar duplicidade.`,
-      );
-    }
-    if (server.state !== "OFFLINE" && server.state !== "ERROR") {
-      throw new Error(`O estado ${server.state} impede uma nova inicialização até reconciliação local.`);
-    }
-    if (this.isManaged(server.id)) throw new Error("O servidor já possui um processo gerenciado ativo.");
-    const active = [...this.processes.values()].filter((child) => child.exitCode === null).length;
-    if (active + this.pendingStarts.size > config.maxServers) {
-      throw new Error(`Limite de ${config.maxServers} servidores ativos ou inicializando atingido.`);
-    }
-
-    const host = await getHostSnapshot();
-    const reservedMb = [...this.reservations.values()].reduce((total, amount) => total + amount, 0);
-    if (host.freeMemoryMb - reservedMb - server.estimatedRamMb < config.minFreeMemoryMb) {
-      throw new Error(
-        `Memória livre insuficiente. Livre: ${host.freeMemoryMb} MB; reserva mínima: ${config.minFreeMemoryMb} MB.`,
-      );
-    }
-    if (host.freeDiskMb < config.minFreeDiskGb * 1024) {
-      throw new Error(`Espaço livre abaixo do limite configurado (${host.freeDiskMb} MB livres).`);
-    }
-
+    if (!server.enabled) throw new Error("Cadastro desabilitado.");
+    if (this.repository.get(server.id)?.state === "UNKNOWN") this.setState(server.id, "OFFLINE");
     this.reservations.set(server.id, server.estimatedRamMb);
     this.setState(server.id, "STARTING");
     let child: ChildProcess;
@@ -152,6 +334,11 @@ export class ProcessManager {
     const deadline = Date.now() + server.startupTimeoutSeconds * 1000;
     const adapter = this.adapters.get(server.adapter);
     if (!adapter) throw new Error(`Adaptador desconhecido: ${server.adapter}`);
+    if (!adapter.capabilitiesFor(server).readinessProbe) {
+      this.reservations.delete(server.id);
+      if (child.exitCode === null) this.setState(server.id, "RUNNING");
+      return;
+    }
     while (Date.now() < deadline && child.exitCode === null) {
       if (adapter.capabilitiesFor(server).readinessProbe) {
         const readiness = await adapter.checkReadiness(server);

@@ -11,7 +11,12 @@ export class ProjectZomboidAdapter implements GameAdapter {
   readonly type = "project-zomboid";
   capabilitiesFor(server: ServerConfig) {
     const enabled = this.client(server) !== undefined;
-    return { playerList: enabled, gracefulShutdown: enabled, readinessProbe: enabled, rcon: enabled } as const;
+    return {
+      playerList: enabled,
+      gracefulShutdown: enabled,
+      readinessProbe: enabled,
+      rcon: enabled,
+    } as const;
   }
 
   async checkReadiness(config: ServerConfig) {
@@ -25,7 +30,8 @@ export class ProjectZomboidAdapter implements GameAdapter {
     return {
       ready: false,
       source: "unknown" as const,
-      detail: "RCON não está configurado para esta instância.",
+      detail:
+        "RCON autenticado não está configurado; o processo permanece como RUNNING, sem confirmação administrativa ONLINE.",
     };
   }
 
