@@ -54,7 +54,7 @@ export async function loadWebAuth(dataDir: string): Promise<{ sessionKey: Buffer
   }
   const salt = Buffer.from(auth.salt, "hex");
   const expected = Buffer.from(auth.hash, "hex");
-  // Sessions are deliberately ephemeral: restarting ServerDock invalidates every browser cookie.
+  // Sessions are deliberately ephemeral: restarting NexHost invalidates every browser cookie.
   const sessionKey = randomBytes(32);
   return {
     sessionKey,

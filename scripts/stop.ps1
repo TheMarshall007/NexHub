@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
 if (-not (Test-Path -LiteralPath $PidPath)) {
-    Write-Output 'ServerDock não possui arquivo PID ativo.'
+    Write-Output 'NexHost não possui arquivo PID ativo.'
     exit 0
 }
 

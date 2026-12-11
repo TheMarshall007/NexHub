@@ -1,4 +1,4 @@
-# ServerDock
+# NexHost
 
 Central local para cadastrar e gerenciar servidores dedicados de jogos pelo Discord. A aplicação foi iniciada para Windows, com cadastro local, núcleo independente do Discord e adaptadores por jogo.
 
@@ -8,7 +8,7 @@ Primeiro marco implementado em desenvolvimento. Já há cadastro local em SQLite
 
 O processo real de Project Zomboid não foi iniciado nem alterado. Build Steam local observado: `26486687`; os scripts locais chamam Java diretamente. As configurações `NovoMundo.ini` e `servertest.ini` contêm `RCONPort=27015`, mas não têm senha RCON configurada. Sem credenciais Discord, integração real ainda não foi testada.
 
-O ServerDock agora persiste PID e identidade da configuração dos processos que inicia, e tenta reassociá-los após reiniciar. Ainda faltam controle confiável de árvores de processos Windows, desligamento por inatividade, configuração de manutenção pelo Discord, lista real de jogadores no painel e leitura de CPU/RAM por servidor. O adaptador PZ só habilita RCON quando a instância tem porta e nome de variável de senha, e o processo recebe resposta RCON válida.
+O NexHost agora persiste PID e identidade da configuração dos processos que inicia, e tenta reassociá-los após reiniciar. Ainda faltam controle confiável de árvores de processos Windows, desligamento por inatividade, configuração de manutenção pelo Discord, lista real de jogadores no painel e leitura de CPU/RAM por servidor. O adaptador PZ só habilita RCON quando a instância tem porta e nome de variável de senha, e o processo recebe resposta RCON válida.
 
 ## Tecnologias e requisitos
 
@@ -43,7 +43,7 @@ O bot usa Gateway com a intenção `Guilds`; não precisa de API pública, encam
 
 ## Painel administrativo local
 
-O painel compartilha o banco SQLite e o processo do ServerDock. Por padr?o, ele escuta somente em `127.0.0.1:3210`; n?o exponha essa porta na rede. O acesso exige token local, cookie HTTP-only, verifica??o de origem e prote??o CSRF. O token em texto puro aparece uma ?nica vez durante `setup` ou no primeiro in?cio; salve-o antes de fechar o terminal.
+O painel compartilha o banco SQLite e o processo do NexHost. Por padr?o, ele escuta somente em `127.0.0.1:3210`; n?o exponha essa porta na rede. O acesso exige token local, cookie HTTP-only, verifica??o de origem e prote??o CSRF. O token em texto puro aparece uma ?nica vez durante `setup` ou no primeiro in?cio; salve-o antes de fechar o terminal.
 
 ```powershell
 npm.cmd run setup
@@ -51,7 +51,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o ServerDock e rode `npm.cmd run web:token`; isso invalida sess?es existentes. Para desenvolvimento, `npm.cmd run dev` serve a interface em `http://127.0.0.1:5173` e a API em `127.0.0.1:3210`.
+Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o NexHost e rode `npm.cmd run web:token`; isso invalida sess?es existentes. Para desenvolvimento, `npm.cmd run dev` serve a interface em `http://127.0.0.1:5173` e a API em `127.0.0.1:3210`.
 
 O painel administra cadastros, diretórios autorizados, manutenção, consulta de jogadores, auditoria e estado do Discord. Os cadastros são compartilhados com CLI e bot; valores secretos não são devolvidos à interface.
 
@@ -82,17 +82,17 @@ O `.env` está ignorado pelo Git. Não passe a senha RCON pelo Discord. No cadas
 
 `gamePort` e `gameProtocol` descrevem o endpoint de conexão dos jogadores (TCP ou UDP). `monitoringPort` é uma porta TCP opcional para sondar o serviço depois de confirmar o processo gerenciado. `rconPort` é somente a porta administrativa RCON TCP; ela nunca é exibida como endereço de jogadores.
 
-Na migração do banco, o antigo campo `port` é copiado para `gamePort`; cadastros PZ recebem protocolo UDP e os demais TCP. Para preservar a sonda existente, cadastros genéricos também recebem o antigo valor em `monitoringPort`; os dois campos podem ser ajustados separadamente. Cadastros, histórico e arquivos existentes não são apagados. A migração é versionada e ocorre quando o ServerDock abre o banco.
+Na migração do banco, o antigo campo `port` é copiado para `gamePort`; cadastros PZ recebem protocolo UDP e os demais TCP. Para preservar a sonda existente, cadastros genéricos também recebem o antigo valor em `monitoringPort`; os dois campos podem ser ajustados separadamente. Cadastros, histórico e arquivos existentes não são apagados. A migração é versionada e ocorre quando o NexHost abre o banco.
 
-Antes de iniciar, o ServerDock identifica processos pelas configurações cadastradas, verifica conflitos entre portas e tenta reservar localmente cada endpoint TCP/UDP configurado. Uma porta UDP ocupada bloqueia o início, mas não significa que o jogo esteja pronto. PZ usa uma resposta RCON autenticada para confirmar disponibilidade administrativa quando RCON está configurado. Adaptadores sem sonda específica ficam `RUNNING` enquanto o processo gerenciado existe; não são apresentados como `ONLINE` sem confirmação.
+Antes de iniciar, o NexHost identifica processos pelas configurações cadastradas, verifica conflitos entre portas e tenta reservar localmente cada endpoint TCP/UDP configurado. Uma porta UDP ocupada bloqueia o início, mas não significa que o jogo esteja pronto. PZ usa uma resposta RCON autenticada para confirmar disponibilidade administrativa quando RCON está configurado. Adaptadores sem sonda específica ficam `RUNNING` enquanto o processo gerenciado existe; não são apresentados como `ONLINE` sem confirmação.
 
 A avaliação de memória mostra RAM livre, memória estimada para a inicialização, reservas de outras inicializações e o mínimo que deve permanecer livre. O início é bloqueado quando o cálculo (`livre - reservas - estimativa`) fica abaixo desse mínimo, quando há conflito de porta, processo correspondente ou quando não é possível verificar processos/recursos com segurança.
 
 ## Processo do jogo separado do bot
 
-Processos que não dependem de um canal stdin do ServerDock são iniciados destacados no Windows. Fechar ou reiniciar o bot/painel não envia `save`, `quit` nem encerra esses processos. O ServerDock grava PID e hash da configuração no SQLite; na próxima inicialização, reassocia somente após validar PID, comando e configuração. Se a identificação for ambígua ou indisponível, mantém o bloqueio contra inicialização duplicada.
+Processos que não dependem de um canal stdin do NexHost são iniciados destacados no Windows. Fechar ou reiniciar o bot/painel não envia `save`, `quit` nem encerra esses processos. O NexHost grava PID e hash da configuração no SQLite; na próxima inicialização, reassocia somente após validar PID, comando e configuração. Se a identificação for ambígua ou indisponível, mantém o bloqueio contra inicialização duplicada.
 
-Project Zomboid com RCON configurado pode ser desligado após a reassociação; o adaptador envia `save` e `quit` e aguarda o processo terminar. Servidores genéricos que dependem de `shutdownInput` permanecem ligados ao processo do ServerDock para preservar esse canal de encerramento. A saída padrão de processos destacados não é capturada pelo bot; consulte os logs próprios do jogo.
+Project Zomboid com RCON configurado pode ser desligado após a reassociação; o adaptador envia `save` e `quit` e aguarda o processo terminar. Servidores genéricos que dependem de `shutdownInput` permanecem ligados ao processo do NexHost para preservar esse canal de encerramento. A saída padrão de processos destacados não é capturada pelo bot; consulte os logs próprios do jogo.
 
 ## Cadastrar um servidor
 
@@ -119,7 +119,7 @@ A edi??o exige o servidor offline e preserva o ID para manter as refer?ncias do 
 
 O cadastro usa o adaptador `project-zomboid`. Com RCON ausente, o app pode iniciar um script cadastrado e distinguir processo ativo (`RUNNING`) de jogo confirmado (`ONLINE`). A consulta de jogadores, encerramento seguro, reinício e inatividade dependem de RCON autenticado. Falha de RCON nunca vira lista vazia de jogadores.
 
-Para habilitar RCON mais tarde, cada instância precisa de senha forte e exclusiva e de uma porta RCON exclusiva. Nas configurações observadas, `RCONPort=27015` já aparece nas duas instâncias e `RCONPassword` está ausente. Antes de habilitar, escolha portas sem conflito e configure a senha no `.ini` correspondente. RCON deve permanecer local; não abra a porta no roteador. O ServerDock usa loopback para conectar. Nenhum arquivo `.ini`, mundo, mod ou save foi alterado nesta etapa.
+Para habilitar RCON mais tarde, cada instância precisa de senha forte e exclusiva e de uma porta RCON exclusiva. Nas configurações observadas, `RCONPort=27015` já aparece nas duas instâncias e `RCONPassword` está ausente. Antes de habilitar, escolha portas sem conflito e configure a senha no `.ini` correspondente. RCON deve permanecer local; não abra a porta no roteador. O NexHost usa loopback para conectar. Nenhum arquivo `.ini`, mundo, mod ou save foi alterado nesta etapa.
 
 As operações RCON implementadas usam `players`, `save` e `quit`. A lista só é considerada válida quando a resposta contém contagem reconhecível. Foram verificados em fixture local, não contra o servidor instalado. Consulte a ajuda do servidor após autorizar a configuração e antes de usar com o mundo real.
 
@@ -144,7 +144,7 @@ npm.cmd run stop:windows
 npm.cmd run restart:windows
 ```
 
-Os scripts start/stop controlam só o bot, nunca os processos dos jogos. `task:install` mostra a configuração proposta e exige que você digite `CREATE SERVERDOCK TASK` antes de registrar uma tarefa permanente. Ela inicia no boot, usa o executável Node absoluto e uma conta limitada que deve ser a mesma conta com acesso aos diretórios dos servidores. `task:remove` também pede confirmação. O instalador não foi executado nesta tarefa; nenhuma política, energia ou tarefa do Windows foi alterada.
+Os scripts start/stop controlam só o bot, nunca os processos dos jogos. `task:install` mostra a configuração proposta e exige que você digite `CREATE NEXHOST TASK` antes de registrar uma tarefa permanente. Ela inicia no boot, usa o executável Node absoluto e uma conta limitada que deve ser a mesma conta com acesso aos diretórios dos servidores. `task:remove` também pede confirmação. O instalador não foi executado nesta tarefa; nenhuma política, energia ou tarefa do Windows foi alterada.
 
 O computador precisa permanecer ligado, conectado à internet e fora de suspensão/hibernação para o bot responder. Nenhuma configuração de energia foi alterada.
 
@@ -178,7 +178,7 @@ scripts/          controle do bot e integração opcional com Agendador
 
 ## Roadmap
 
-Consulte [ROADMAP.md](ROADMAP.md). Nome sugerido do repositório remoto: `serverdock`. Descrição curta: `Local-first dedicated game server manager with Discord control.` O remoto será criado pelo usuário; não há `origin` de código configurado.
+Consulte [ROADMAP.md](ROADMAP.md). Nome sugerido do repositório remoto: `nexhost`. Descrição curta: `Local-first dedicated game server manager with Discord control.` O remoto será criado pelo usuário; não há `origin` de código configurado.
 
 # Enshrouded Dedicated Server
 

@@ -186,7 +186,7 @@ export class ProcessManager {
         this.repository.setManagedProcess(server.id, adoptable.pid, hash, startedAt);
         const sessionId =
           activeSession ??
-          this.repository.startSession(server.id, "reassocia\u00e7\u00e3o ap\u00f3s rein\u00edcio do ServerDock");
+          this.repository.startSession(server.id, "reassocia\u00e7\u00e3o ap\u00f3s rein\u00edcio do NexHost");
         this.sessions.set(server.id, sessionId);
         this.processes.set(server.id, { pid: adoptable.pid, configHash: hash });
         this.reconciliationBlockers.delete(server.id);
@@ -567,7 +567,7 @@ export class ProcessManager {
     }
     if (!child && server.adapter === "generic" && server.shutdownInput)
       throw new Error(
-        "A instância foi reassociada após reiniciar o ServerDock, mas o canal stdin não pode ser recuperado. O processo foi preservado.",
+        "A instância foi reassociada após reiniciar o NexHost, mas o canal stdin não pode ser recuperado. O processo foi preservado.",
       );
     this.setState(server.id, "STOPPING");
     let completed = false;

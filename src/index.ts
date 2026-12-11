@@ -32,7 +32,9 @@ async function acquireInstanceLock(): Promise<() => Promise<void>> {
     try {
       oldPid = await readLockPid();
     } catch {
-      throw new Error("O arquivo de instância não pôde ser validado. Confira data/serverdock.pid manualmente.");
+      throw new Error(
+        "O arquivo de instância do NexHost não pôde ser validado. Confira data/serverdock.pid manualmente.",
+      );
     }
     const isAlive = (pid: number) => {
       try {
@@ -48,7 +50,7 @@ async function acquireInstanceLock(): Promise<() => Promise<void>> {
         return true;
       }
     };
-    if (isAlive(oldPid)) throw new Error(`ServerDock já está em execução ou o PID ${oldPid} não pode ser verificado.`);
+    if (isAlive(oldPid)) throw new Error(`NexHost já está em execução ou o PID ${oldPid} não pode ser verificado.`);
 
     const cleanupPath = `${filename}.cleanup`;
     let cleanupHandle;
@@ -130,7 +132,7 @@ async function main(): Promise<void> {
   const close = async () => {
     if (closing) return;
     closing = true;
-    logger.info("Stopping ServerDock");
+    logger.info("Stopping NexHost");
     client?.destroy();
     if (adminApi) await adminApi.close();
     database.close();
@@ -140,11 +142,11 @@ async function main(): Promise<void> {
   process.once("SIGTERM", () => void close());
   logger.info(
     { web: config.webAdminEnabled ? `http://127.0.0.1:${config.webAdminPort}` : "disabled" },
-    "ServerDock started",
+    "NexHost started",
   );
 }
 
 main().catch((error: unknown) => {
-  logger.fatal({ err: error }, "ServerDock failed to start");
+  logger.fatal({ err: error }, "NexHost failed to start");
   process.exitCode = 1;
 });

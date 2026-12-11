@@ -17,13 +17,13 @@ if (Test-Path -LiteralPath $PidPath) {
     try {
         $Lock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
         Get-Process -Id ([int]$Lock.pid) -ErrorAction Stop | Out-Null
-        throw "ServerDock já está em execução no PID $($Lock.pid)."
+        throw "NexHost já está em execução no PID $($Lock.pid)."
     }
     catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
         Remove-Item -LiteralPath $PidPath -Force -ErrorAction SilentlyContinue
     }
     catch {
-        if ($_.Exception.Message -like 'ServerDock já está em execução*') { throw }
+        if ($_.Exception.Message -like 'NexHost já está em execução*') { throw }
         throw 'O PID salvo não pôde ser validado. Confira data\serverdock.pid manualmente.'
     }
 }

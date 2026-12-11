@@ -1,6 +1,6 @@
 # Arquitetura
 
-ServerDock separa CLI/Discord, serviços de aplicação, domínio, adaptadores de jogos, processos, segurança e SQLite. O serviço de processos não depende de interações Discord; a integração chama os casos de uso.
+NexHost separa CLI/Discord, serviços de aplicação, domínio, adaptadores de jogos, processos, segurança e SQLite. O serviço de processos não depende de interações Discord; a integração chama os casos de uso.
 
 ## Fluxo atual
 
@@ -12,7 +12,7 @@ ServerDock separa CLI/Discord, serviços de aplicação, domínio, adaptadores d
 
 ## Limites conhecidos
 
-Processos iniciados pelo ServerDock s?o reassociados somente quando PID, comando e hash da configura??o correspondem. Processos gen?ricos que dependem de stdin permanecem ligados ao controlador para preservar o desligamento gracioso. Ainda n?o h? controle confi?vel de ?rvores de processos Windows, desligamento por inatividade, controles remotos de manuten??o ou m?tricas CPU/RAM por processo. RCON foi testado somente com fixture local, n?o contra o PZ instalado. Os scripts do Agendador existem, mas n?o foram executados.
+Processos iniciados pelo NexHost s?o reassociados somente quando PID, comando e hash da configura??o correspondem. Processos gen?ricos que dependem de stdin permanecem ligados ao controlador para preservar o desligamento gracioso. Ainda n?o h? controle confi?vel de ?rvores de processos Windows, desligamento por inatividade, controles remotos de manuten??o ou m?tricas CPU/RAM por processo. RCON foi testado somente com fixture local, n?o contra o PZ instalado. Os scripts do Agendador existem, mas n?o foram executados.
 
 # Enshrouded adapter
 

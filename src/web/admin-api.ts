@@ -387,7 +387,7 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     });
   } catch {
     app.get("/", async (_, reply) =>
-      reply.type("text/plain").send("ServerDock admin UI is not built. Run npm run web:build."),
+      reply.type("text/plain").send("NexHost admin UI is not built. Run npm run web:build."),
     );
   }
 
@@ -405,7 +405,7 @@ export async function startAdminApi(options: AdminApiOptions): Promise<FastifyIn
   const dataDir = options.dataDir ?? config.dataDir;
   const initialToken = await initializeWebToken(dataDir);
   if (initialToken) {
-    console.log("ServerDock local admin token (shown once; save it securely):");
+    console.log("NexHost local admin token (shown once; save it securely):");
     console.log(initialToken);
   }
   const app = await buildAdminApi(options);

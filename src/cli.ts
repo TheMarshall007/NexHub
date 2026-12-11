@@ -25,11 +25,11 @@ async function main(): Promise<void> {
       if (typeof lock.pid === "number") {
         try {
           process.kill(lock.pid, 0);
-          throw new Error("Stop ServerDock before rotating the local admin token.");
+          throw new Error("Stop NexHost before rotating the local admin token.");
         } catch (error) {
-          if (error instanceof Error && error.message.startsWith("Stop ServerDock")) throw error;
+          if (error instanceof Error && error.message.startsWith("Stop NexHost")) throw error;
           if (error instanceof Error && "code" in error && error.code !== "ESRCH") {
-            throw new Error("Cannot verify ServerDock process state; token was not changed.");
+            throw new Error("Cannot verify NexHost process state; token was not changed.");
           }
         }
       }

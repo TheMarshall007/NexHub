@@ -50,7 +50,7 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
   });
 
   client.once(Events.ClientReady, (readyClient) => {
-    logger.info({ user: readyClient.user.tag }, "ServerDock conectado ao Discord");
+    logger.info({ user: readyClient.user.tag }, "NexHost conectado ao Discord");
     setInterval(
       () =>
         void idleShutdown
@@ -353,7 +353,7 @@ async function updatePanel(
     const servers = repository.list().slice(0, 24);
     const [host, resources] = await Promise.all([getHostSnapshot(), processManager.getResourceSnapshot()]);
     const embed = new EmbedBuilder()
-      .setTitle("ServerDock · servidores")
+      .setTitle("NexHost · servidores")
       .setColor(0x3273dc)
       .setDescription(
         [

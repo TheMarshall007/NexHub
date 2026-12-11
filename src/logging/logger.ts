@@ -7,6 +7,6 @@ export const logger = pino({
     paths: ["*.token", "*.password", "*.rconPassword", "*.env"],
     censor: "[REDACTED]",
   },
-  base: { application: "serverdock" },
+  base: { application: "nexhost" },
   timestamp: pino.stdTimeFunctions.isoTime,
 });

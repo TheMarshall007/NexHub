@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -105,7 +105,7 @@ function LoginScreen({ onLogin }: { onLogin: () => Promise<void> }) {
           <Server size={23} />
         </div>
         <p className="eyebrow">ADMINISTRAÇÃO LOCAL</p>
-        <h1>Bem-vindo ao ServerDock</h1>
+        <h1>Bem-vindo ao NexHost</h1>
         <p className="muted">Acesse o painel com o token administrativo exibido no primeiro início do aplicativo.</p>
         <form onSubmit={(event) => void submit(event)} className="stack gap-16">
           <label className="field-label">
@@ -800,7 +800,7 @@ function App() {
     return (
       <div className="loading-screen">
         <div className="spinner" />
-        <span>Conectando ao ServerDock…</span>
+        <span>Conectando ao NexHost…</span>
       </div>
     );
   if (!authenticated) return <LoginScreen onLogin={afterLogin} />;
@@ -817,7 +817,7 @@ function App() {
             <Server size={20} />
           </div>
           <div>
-            <strong>ServerDock</strong>
+            <strong>NexHost</strong>
             <small>SERVER CONTROL</small>
           </div>
           <button className="icon-button mobile-close" onClick={() => setMobileNav(false)}>
@@ -888,7 +888,7 @@ function App() {
             </button>
             <div>
               <div className="breadcrumbs">
-                ServerDock <ChevronRight size={13} /> {nav.find((item) => item.id === page)?.label}
+                NexHost <ChevronRight size={13} /> {nav.find((item) => item.id === page)?.label}
               </div>
               <h1>{nav.find((item) => item.id === page)?.label}</h1>
             </div>
@@ -948,7 +948,7 @@ function App() {
                 <MetricCard
                   label="ARMAZENAMENTO LIVRE"
                   value={overview ? formatMb(overview.host.freeDiskMb) : "—"}
-                  detail="Volume de dados do ServerDock"
+                  detail="Volume de dados do NexHost"
                   icon={HardDrive}
                   tone="amber"
                 />
@@ -1005,7 +1005,7 @@ function App() {
                         <div>
                           <strong>{entry.action}</strong>
                           <small>
-                            {entry.serverId ?? "ServerDock"} · {new Date(entry.occurredAt).toLocaleString("pt-BR")}
+                            {entry.serverId ?? "NexHost"} · {new Date(entry.occurredAt).toLocaleString("pt-BR")}
                           </small>
                         </div>
                       </div>
@@ -1040,7 +1040,7 @@ function App() {
                     </div>
                     <div>
                       <strong>SQLite local</strong>
-                      <small>Banco compartilhado pelo ServerDock</small>
+                      <small>Banco compartilhado pelo NexHost</small>
                     </div>
                     <span className="mini-status mini-on">
                       <i />
@@ -1091,7 +1091,7 @@ function App() {
                 <div>
                   <p className="eyebrow">SEGURANÇA E AMBIENTE</p>
                   <h2>Configurações locais</h2>
-                  <p className="muted">Controle onde o ServerDock pode executar arquivos cadastrados.</p>
+                  <p className="muted">Controle onde o NexHost pode executar arquivos cadastrados.</p>
                 </div>
               </div>
               <div className="settings-layout">
@@ -1192,7 +1192,7 @@ function App() {
                 <div className="discord-hero">
                   <div className="discord-big">D</div>
                   <div>
-                    <p className="eyebrow">BOT SERVERDOCK</p>
+                    <p className="eyebrow">BOT NEXHOST</p>
                     <h2>
                       {discord.connected
                         ? "Conectado"
@@ -1203,7 +1203,7 @@ function App() {
                     <p className="muted">
                       {discord.connected
                         ? `Sessão ativa como ${discord.user}.`
-                        : "Configure o bot no arquivo local .env e reinicie o ServerDock para conectar."}
+                        : "Configure o bot no arquivo local .env e reinicie o NexHost para conectar."}
                     </p>
                   </div>
                   <span className={`status ${discord.connected ? "status-good" : "status-idle"}`}>
@@ -1322,7 +1322,7 @@ function App() {
         </div>
         <footer className="app-footer">
           <span>
-            ServerDock <b>·</b> Local-first server control
+            NexHost <b>·</b> Local-first server control
           </span>
           <span>
             <span className="local-dot" /> Protegido em loopback <b>·</b>{" "}

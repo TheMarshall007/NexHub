@@ -19,8 +19,8 @@ Write-Host "  Argumento: $EntryPoint"
 Write-Host "  Diretório: $ProjectRoot"
 Write-Host '  Recuperação: até 3 tentativas, intervalo de 1 minuto'
 Write-Host 'A tarefa manterá o bot em segundo plano. O computador deve permanecer ligado e conectado à internet.'
-$Confirmation = Read-Host 'Para autorizar esta alteração permanente, digite CREATE SERVERDOCK TASK'
-if ($Confirmation -cne 'CREATE SERVERDOCK TASK') { Write-Output 'Nenhuma tarefa foi criada.'; exit 0 }
+$Confirmation = Read-Host 'Para autorizar esta alteração permanente, digite CREATE NEXHOST TASK'
+if ($Confirmation -cne 'CREATE NEXHOST TASK') { Write-Output 'Nenhuma tarefa foi criada.'; exit 0 }
 
 $DefaultUser = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
 $Credential = Get-Credential -UserName $DefaultUser -Message 'Use a mesma conta Windows que acessa os arquivos do servidor de jogo. Não use uma conta administradora.'

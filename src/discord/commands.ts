@@ -36,7 +36,7 @@ export const commands = [
     .addStringOption(serverOption),
   new SlashCommandBuilder()
     .setName("admin")
-    .setDescription("Comandos administrativos do ServerDock.")
+    .setDescription("Comandos administrativos do NexHost.")
     .addSubcommand((subcommand) => subcommand.setName("painel").setDescription("Atualiza o painel de status."))
     .addSubcommand((subcommand) => subcommand.setName("servidores").setDescription("Lista cadastros e estados.")),
 ].map((command) => command.toJSON());

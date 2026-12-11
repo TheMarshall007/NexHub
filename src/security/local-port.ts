@@ -14,7 +14,7 @@ function codeOf(error: unknown): string | undefined {
     : undefined;
 }
 
-/** Tests whether ServerDock can exclusively bind the local IPv4 endpoint. Occupancy is never readiness. */
+/** Tests whether NexHost can exclusively bind the local IPv4 endpoint. Occupancy is never readiness. */
 export async function probeLocalPort(protocol: PortProtocol, port: number): Promise<LocalPortProbe> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return { available: false, reason: "A porta configurada está fora do intervalo válido." };

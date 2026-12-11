@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
 if (-not (Test-Path -LiteralPath $PidPath)) {
-    Write-Output 'ServerDock está parado.'
+    Write-Output 'NexHost está parado.'
     exit 0
 }
 try {
