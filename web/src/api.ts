@@ -15,10 +15,12 @@ export interface ServerItem {
   id: string;
   name: string;
   game: string;
-  adapter: "generic" | "project-zomboid";
+  adapter: "generic" | "project-zomboid" | "enshrouded";
   description: string;
   executablePath: string;
   workingDirectory: string;
+  saveDirectory?: string;
+  logDirectory?: string;
   args: string[];
   environmentReferences: Record<string, string>;
   shutdownInput?: string;
@@ -43,6 +45,13 @@ export interface ServerItem {
   hasRcon: boolean;
   managed: boolean;
   supportsShutdown: boolean;
+  adapterCapabilities: {
+    playerList: boolean;
+    playerCount: boolean;
+    gracefulShutdown: boolean;
+    readinessProbe: boolean;
+    rcon: boolean;
+  };
   maintenance: { enabled: boolean; reason: string; updatedAt: string };
   startBlockers: string[];
   startResources: Omit<HostSnapshot, "cpuPercent" | "uptimeSeconds"> | null;

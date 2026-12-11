@@ -7,6 +7,7 @@ import type { ServerRecord, ServerState } from "../domain/server.js";
 import type { GameAdapter } from "../adapters/game-adapter.js";
 import { GenericGameAdapter } from "../adapters/generic-adapter.js";
 import { ProjectZomboidAdapter } from "../adapters/project-zomboid-adapter.js";
+import { EnshroudedAdapter } from "../adapters/enshrouded-adapter.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { ServerRepository } from "../db/server-repository.js";
 import { resolveAuthorizedPath } from "../security/paths.js";
@@ -59,6 +60,7 @@ export class ProcessManager {
   private readonly adapters = new Map<string, GameAdapter>([
     ["generic", new GenericGameAdapter()],
     ["project-zomboid", new ProjectZomboidAdapter()],
+    ["enshrouded", new EnshroudedAdapter()],
   ]);
 
   private readonly processInspector: ProcessInspector;
@@ -242,8 +244,24 @@ export class ProcessManager {
     return (await this.adapters.get(server.adapter)?.getPlayers(server)) ?? null;
   }
 
+  async getPlayerCount(server: ServerRecord): Promise<number | null> {
+    return (await this.adapters.get(server.adapter)?.getPlayerCount(server)) ?? null;
+  }
+
   supportsShutdown(server: ServerRecord): boolean {
     return this.adapters.get(server.adapter)?.capabilitiesFor(server).gracefulShutdown ?? false;
+  }
+
+  capabilitiesFor(server: ServerRecord) {
+    return (
+      this.adapters.get(server.adapter)?.capabilitiesFor(server) ?? {
+        playerList: false,
+        playerCount: false,
+        gracefulShutdown: false,
+        readinessProbe: false,
+        rcon: false,
+      }
+    );
   }
 
   async restart(server: ServerRecord, actorId: string | null): Promise<void> {
@@ -296,6 +314,7 @@ export class ProcessManager {
         shell: false,
         windowsVerbatimArguments: command.verbatim ?? false,
         windowsHide: true,
+        detached: server.adapter === "enshrouded",
         stdio: [server.adapter === "generic" && server.shutdownInput ? "pipe" : "ignore", "pipe", "pipe"],
         env: this.childEnvironment(server),
       });
@@ -306,6 +325,7 @@ export class ProcessManager {
     }
 
     this.processes.set(server.id, child);
+    if (server.adapter === "enshrouded") (this.adapters.get(server.adapter) as EnshroudedAdapter).noteStarted(server);
     this.sessions.set(server.id, this.repository.startSession(server.id, "manual ou solicitação Discord"));
     this.repository.audit("server.start.requested", server.id, actorId);
     logger.info({ serverId: server.id, pid: child.pid }, "Servidor dedicado iniciado");
@@ -384,7 +404,7 @@ export class ProcessManager {
               !child.stdin.destroyed &&
               (child.stdin.write(`${server.shutdownInput}\n`), child.stdin.end(), true),
             )
-          : await adapter.shutdown(server);
+          : await adapter.shutdown(server, child.pid);
     } catch {
       completed = false;
     }
@@ -405,6 +425,10 @@ export class ProcessManager {
 
   private commandFor(server: ServerRecord, filename: string): { file: string; args: string[]; verbatim?: boolean } {
     const extension = path.extname(filename).toLowerCase();
+    if (server.adapter === "enshrouded" && path.basename(filename).toLowerCase() !== "enshrouded_server.exe")
+      throw new Error("O adaptador Enshrouded exige o executável enshrouded_server.exe.");
+    if (server.adapter === "enshrouded" && server.gameProtocol !== "udp")
+      throw new Error("O protocolo de conexão do Enshrouded deve ser UDP.");
     if (extension === ".exe") return { file: filename, args: server.args };
     if (extension === ".jar") return { file: "java.exe", args: ["-jar", filename, ...server.args] };
     if (extension === ".ps1")

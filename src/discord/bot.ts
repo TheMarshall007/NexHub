@@ -365,7 +365,7 @@ async function updatePanel(
     for (const server of servers) {
       embed.addFields({
         name: `${server.name} · ${server.state}`,
-        value: `${server.game}${server.gamePort ? ` · ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : ""}\nJogadores: não suportado · reserva estimada na inicialização: ${server.estimatedRamMb} MB`,
+        value: `${server.game}${server.gamePort ? ` · ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : ""}\n${server.adapter === "enshrouded" ? "UDP · Steam A2S_INFO/A2S_PLAYER · desligamento seguro Windows" : "Jogadores: não suportado"} · reserva estimada na inicialização: ${server.estimatedRamMb} MB`,
         inline: true,
       });
     }

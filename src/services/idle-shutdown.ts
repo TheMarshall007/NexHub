@@ -30,8 +30,8 @@ export class IdleShutdownService {
         const session = this.repository.lastSession(server.id);
         const started = session ? Date.parse(session.startedAt) : Date.now();
         if (Date.now() - started < server.startupGraceMinutes * 60_000) continue;
-        const players = await this.processes.getPlayers(server);
-        if (players === null || players.length > 0) {
+        const playerCount = await this.playerCount(server);
+        if (playerCount === null || playerCount > 0) {
           this.reset(server.id);
           continue;
         }
@@ -40,8 +40,8 @@ export class IdleShutdownService {
         const emptyMinutes = (Date.now() - emptyAt) / 60_000;
         if (emptyMinutes >= policy) {
           // Check once more immediately before acting; transient RCON results do not trigger a stop.
-          const finalPlayers = await this.processes.getPlayers(server);
-          if (finalPlayers === null || finalPlayers.length > 0) {
+          const finalCount = await this.playerCount(server);
+          if (finalCount === null || finalCount > 0) {
             this.reset(server.id);
             continue;
           }
@@ -63,5 +63,14 @@ export class IdleShutdownService {
   private reset(id: string): void {
     this.emptySince.delete(id);
     this.warned.delete(id);
+  }
+
+  private async playerCount(server: ReturnType<ServerRepository["list"]>[number]): Promise<number | null> {
+    const manager = this.processes as ProcessManager & {
+      getPlayerCount?: (value: typeof server) => Promise<number | null>;
+    };
+    if (manager.getPlayerCount) return manager.getPlayerCount(server);
+    const players = await this.processes.getPlayers(server);
+    return players === null ? null : players.length;
   }
 }

@@ -13,3 +13,9 @@ ServerDock separa CLI/Discord, serviços de aplicação, domínio, adaptadores d
 ## Limites conhecidos
 
 Ainda não há reconciliação de processos externos, controle confiável de árvores de processos Windows, desligamento por inatividade, controles remotos de manutenção ou métricas CPU/RAM por processo. RCON foi testado somente com fixture local, não contra o PZ instalado. Os scripts do Agendador existem, mas não foram executados.
+
+# Enshrouded adapter
+
+O adaptador `enshrouded` usa o `queryPort` UDP para Steam Server Query e a API reutilizável `SteamServerQuery` para A2S_INFO/A2S_PLAYER, incluindo o desafio A2S. A inicialização é reconhecida pelo A2S_INFO ou pelos marcadores `HostOnline`/`Host_Online` em logs recentes. A2S_INFO oferece contagem; resposta inválida/timeout não é interpretada como servidor vazio.
+
+O processo dedicado é lançado com console próprio no Windows. O encerramento usa sinal nativo de console após AttachConsole, espera a saída e deixa o processo ativo se não houver confirmação. Nenhum comando de senha/grupo de usuário é importado; o importador só seleciona os cinco campos documentados e descarta o restante.

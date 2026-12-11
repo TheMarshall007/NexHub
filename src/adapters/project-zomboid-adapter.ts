@@ -13,6 +13,7 @@ export class ProjectZomboidAdapter implements GameAdapter {
     const enabled = this.client(server) !== undefined;
     return {
       playerList: enabled,
+      playerCount: enabled,
       gracefulShutdown: enabled,
       readinessProbe: enabled,
       rcon: enabled,
@@ -54,6 +55,11 @@ export class ProjectZomboidAdapter implements GameAdapter {
     } catch {
       return null;
     }
+  }
+
+  async getPlayerCount(config: ServerConfig): Promise<number | null> {
+    const players = await this.getPlayers(config);
+    return players === null ? null : players.length;
   }
 
   async shutdown(config: ServerConfig): Promise<boolean> {

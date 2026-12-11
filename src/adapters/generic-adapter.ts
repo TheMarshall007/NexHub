@@ -7,6 +7,7 @@ export class GenericGameAdapter implements GameAdapter {
   capabilitiesFor(config: ServerConfig) {
     return {
       playerList: false,
+      playerCount: false,
       gracefulShutdown: Boolean(config.shutdownInput),
       readinessProbe: config.monitoringPort !== undefined,
       rcon: false,
@@ -42,6 +43,10 @@ export class GenericGameAdapter implements GameAdapter {
   }
 
   async getPlayers(_config: ServerConfig): Promise<null> {
+    return null;
+  }
+
+  async getPlayerCount(_config: ServerConfig): Promise<null> {
     return null;
   }
 

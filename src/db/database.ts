@@ -32,7 +32,7 @@ export function migrateDatabase(database: Database.Database): void {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         game TEXT NOT NULL,
-        adapter TEXT NOT NULL CHECK(adapter IN ('generic', 'project-zomboid')),
+        adapter TEXT NOT NULL CHECK(adapter IN ('generic', 'project-zomboid', 'enshrouded')),
         description TEXT NOT NULL DEFAULT '',
         executable_path TEXT NOT NULL,
         working_directory TEXT NOT NULL,
@@ -205,6 +205,52 @@ export function migrateDatabase(database: Database.Database): void {
       database.exec("COMMIT;");
     } catch (error) {
       database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(7)) {
+    database.pragma("foreign_keys = OFF");
+    database.pragma("legacy_alter_table = ON");
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      const columns = new Set(
+        (database.prepare("PRAGMA table_info(servers)").all() as { name: string }[]).map((row) => row.name),
+      );
+      if (!columns.has("save_directory")) database.exec("ALTER TABLE servers ADD COLUMN save_directory TEXT");
+      if (!columns.has("log_directory")) database.exec("ALTER TABLE servers ADD COLUMN log_directory TEXT");
+      const createSql = (
+        database.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'servers'").get() as {
+          sql: string;
+        }
+      ).sql;
+      const relaxedSql = createSql
+        .replace(/^CREATE TABLE servers/i, "CREATE TABLE servers_new")
+        .replace(
+          "adapter IN ('generic', 'project-zomboid')",
+          "adapter IN ('generic', 'project-zomboid', 'enshrouded')",
+        );
+      database.exec("ALTER TABLE servers RENAME TO servers_old");
+      database.exec(relaxedSql);
+      const names = (database.prepare("PRAGMA table_info(servers_old)").all() as { name: string }[]).map(
+        (row) => `"${row.name}"`,
+      );
+      const columnsSql = names.join(", ");
+      database.exec(`INSERT INTO servers_new (${columnsSql}) SELECT ${columnsSql} FROM servers_old`);
+      database.exec("DROP TABLE servers_old");
+      database.exec("ALTER TABLE servers_new RENAME TO servers");
+      if (names.includes('"enabled"'))
+        database.exec("CREATE INDEX IF NOT EXISTS servers_enabled_idx ON servers(enabled, name)");
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+      database.pragma("legacy_alter_table = OFF");
+      database.pragma("foreign_keys = ON");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      database.pragma("legacy_alter_table = OFF");
+      database.pragma("foreign_keys = ON");
       throw error;
     }
   }

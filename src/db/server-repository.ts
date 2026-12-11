@@ -5,10 +5,12 @@ type DbRow = {
   id: string;
   name: string;
   game: string;
-  adapter: "generic" | "project-zomboid";
+  adapter: "generic" | "project-zomboid" | "enshrouded";
   description: string;
   executable_path: string;
   working_directory: string;
+  save_directory: string | null;
+  log_directory: string | null;
   args_json: string;
   host: string;
   public_host: string | null;
@@ -42,12 +44,15 @@ function mapRow(row: DbRow): ServerRecord {
     description: row.description,
     executablePath: row.executable_path,
     workingDirectory: row.working_directory,
+    ...(row.save_directory === null ? {} : { saveDirectory: row.save_directory }),
+    ...(row.log_directory === null ? {} : { logDirectory: row.log_directory }),
     args: JSON.parse(row.args_json) as string[],
     environmentReferences: JSON.parse(row.environment_json) as Record<string, string>,
     host: row.host,
     ...(row.public_host === null ? {} : { publicHost: row.public_host }),
     ...(row.game_port === null && row.port === null ? {} : { gamePort: row.game_port ?? row.port! }),
-    gameProtocol: row.game_protocol ?? (row.adapter === "project-zomboid" ? "udp" : "tcp"),
+    gameProtocol:
+      row.game_protocol ?? (row.adapter === "project-zomboid" || row.adapter === "enshrouded" ? "udp" : "tcp"),
     ...(row.monitoring_port === null ? {} : { monitoringPort: row.monitoring_port }),
     ...(row.max_players === null ? {} : { maxPlayers: row.max_players }),
     estimatedRamMb: row.estimated_ram_mb,
@@ -187,12 +192,12 @@ export class ServerRepository {
       .prepare(
         `
       INSERT INTO servers (
-        id, name, game, adapter, description, executable_path, working_directory,
+        id, name, game, adapter, description, executable_path, working_directory, save_directory, log_directory,
         args_json, host, public_host, port, game_port, game_protocol, monitoring_port,
         max_players, estimated_ram_mb, rcon_port, rcon_password_env, environment_json, startup_timeout_seconds,
         shutdown_input, shutdown_timeout_seconds, auto_shutdown_after_minutes, shutdown_warning_minutes, startup_grace_minutes, enabled, state,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OFFLINE', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OFFLINE', ?, ?)
     `,
       )
       .run(
@@ -203,6 +208,8 @@ export class ServerRepository {
         server.description,
         server.executablePath,
         server.workingDirectory,
+        server.saveDirectory ?? null,
+        server.logDirectory ?? null,
         JSON.stringify(server.args),
         server.host,
         server.publicHost ?? null,
@@ -240,7 +247,7 @@ export class ServerRepository {
     const result = this.database
       .prepare(
         `
-      UPDATE servers SET name = ?, game = ?, adapter = ?, description = ?, executable_path = ?, working_directory = ?,
+      UPDATE servers SET name = ?, game = ?, adapter = ?, description = ?, executable_path = ?, working_directory = ?, save_directory = ?, log_directory = ?,
         args_json = ?, host = ?, public_host = ?, port = ?, game_port = ?, game_protocol = ?, monitoring_port = ?,
         max_players = ?, estimated_ram_mb = ?, rcon_port = ?,
         rcon_password_env = ?, environment_json = ?, startup_timeout_seconds = ?, shutdown_input = ?,
@@ -255,6 +262,8 @@ export class ServerRepository {
         server.description,
         server.executablePath,
         server.workingDirectory,
+        server.saveDirectory ?? null,
+        server.logDirectory ?? null,
         JSON.stringify(server.args),
         server.host,
         server.publicHost ?? null,

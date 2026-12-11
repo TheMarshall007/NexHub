@@ -64,6 +64,7 @@ function serverView(server: ServerRecord, options: AdminApiOptions, startAssessm
     hasRcon: Boolean(server.rconPort && server.rconPasswordEnv),
     managed: options.processManager.isManaged(server.id),
     supportsShutdown: options.processManager.supportsShutdown(server),
+    adapterCapabilities: options.processManager.capabilitiesFor(server),
     maintenance: options.repository.getMaintenance(server.id) ?? { enabled: false, reason: "", updatedAt: "" },
     startBlockers: startAssessment?.blockers ?? [],
     startResources: startAssessment?.resources ?? null,

@@ -36,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
+import { parseEnshroudedConfig } from "../../src/adapters/enshrouded-config.js";
 import { api, authStatus, login, logout, type Overview, type ServerItem } from "./api";
 
 type Page = "overview" | "servers" | "settings" | "discord" | "logs";
@@ -196,7 +197,12 @@ function ServerCard({
         <div className="server-name-wrap">
           <h3>{server.name}</h3>
           <p>
-            {server.game} <span>·</span> {server.adapter === "project-zomboid" ? "Project Zomboid" : "Genérico"}
+            {server.game} <span>·</span>{" "}
+            {server.adapter === "project-zomboid"
+              ? "Project Zomboid"
+              : server.adapter === "enshrouded"
+                ? "Enshrouded"
+                : "Genérico"}
           </p>
         </div>
         <span className={statusClass(server.state)}>
@@ -277,6 +283,7 @@ function ServerCard({
 function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose: () => void; onSaved: () => void }) {
   const [review, setReview] = useState<ServerConfig>();
   const [saving, setSaving] = useState(false);
+  const [importError, setImportError] = useState("");
   const [argsText, setArgsText] = useState(JSON.stringify(server?.args ?? [], null, 2));
   const [envText, setEnvText] = useState(JSON.stringify(server?.environmentReferences ?? {}, null, 2));
   const form = useForm<FormInput, unknown, ServerConfig>({
@@ -307,7 +314,8 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
   const currentName = form.watch("name");
   const currentId = form.watch("id");
   const currentAdapter = form.watch("adapter");
-  const currentGameProtocol = form.watch("gameProtocol") ?? (currentAdapter === "project-zomboid" ? "udp" : "tcp");
+  const currentGameProtocol =
+    form.watch("gameProtocol") ?? (["project-zomboid", "enshrouded"].includes(currentAdapter) ? "udp" : "tcp");
   const autoId = useMemo(
     () =>
       currentName
@@ -418,14 +426,19 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                   <select
                     {...form.register("adapter", {
                       onChange: (event) =>
-                        form.setValue("gameProtocol", event.target.value === "project-zomboid" ? "udp" : "tcp", {
-                          shouldDirty: true,
-                          shouldValidate: true,
-                        }),
+                        form.setValue(
+                          "gameProtocol",
+                          ["project-zomboid", "enshrouded"].includes(event.target.value) ? "udp" : "tcp",
+                          {
+                            shouldDirty: true,
+                            shouldValidate: true,
+                          },
+                        ),
                     })}
                   >
                     <option value="generic">Genérico</option>
                     <option value="project-zomboid">Project Zomboid</option>
+                    <option value="enshrouded">Enshrouded Dedicated Server</option>
                   </select>
                   {fieldError("adapter") && <small className="field-error">{fieldError("adapter")}</small>}
                 </label>
@@ -453,6 +466,54 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                   </label>
                 </div>
               </div>
+              {currentAdapter === "enshrouded" && (
+                <div className="form-grid">
+                  <label className="field-label span-2">
+                    Importar enshrouded_server.json
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={async (event) => {
+                        const file = event.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const imported = parseEnshroudedConfig(
+                            await file.text(),
+                            form.getValues("workingDirectory") || ".",
+                            form.getValues("executablePath") || "enshrouded_server.exe",
+                          );
+                          for (const [key, value] of Object.entries(imported))
+                            form.setValue(key as keyof FormInput, value as never, {
+                              shouldDirty: true,
+                              shouldValidate: true,
+                            });
+                          setImportError("");
+                        } catch (error) {
+                          setImportError(error instanceof Error ? error.message : "Não foi possível importar o JSON.");
+                        }
+                        event.target.value = "";
+                      }}
+                    />
+                    <small>
+                      Importa nome, queryPort UDP, slotCount e diretórios. Senhas de userGroups são descartadas.
+                    </small>
+                    {importError && <small className="field-error">{importError}</small>}
+                  </label>
+                  <label className="field-label">
+                    Diretório de saves
+                    <input {...form.register("saveDirectory")} />
+                  </label>
+                  <label className="field-label">
+                    Diretório de logs
+                    <input {...form.register("logDirectory")} />
+                  </label>
+                  <p className="card-hint span-2">
+                    Compatível: consulta UDP Steam A2S_INFO/A2S_PLAYER e logs oficiais para disponibilidade; jogadores
+                    conectados via A2S_INFO; desligamento via CTRL_BREAK_EVENT no Windows. RCON não suportado.
+                    Inatividade exige consulta A2S válida.
+                  </p>
+                </div>
+              )}
             </section>
             <section className="form-section">
               <div className="section-title">
@@ -472,14 +533,16 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                 )}
                 <label className="field-label">
                   Protocolo de conexão do jogo
-                  <select {...form.register("gameProtocol")}>
+                  <select disabled={currentAdapter === "enshrouded"} {...form.register("gameProtocol")}>
                     <option value="tcp">TCP</option>
                     <option value="udp">UDP</option>
                   </select>
                   <small>
-                    {currentAdapter === "project-zomboid"
-                      ? "Project Zomboid usa UDP por padrão; você pode alterar para TCP se sua configuração exigir."
-                      : "Escolha TCP ou UDP conforme o protocolo usado para conexões dos jogadores."}
+                    {currentAdapter === "enshrouded"
+                      ? "Enshrouded usa UDP para conexões e Steam Server Query no queryPort importado."
+                      : currentAdapter === "project-zomboid"
+                        ? "Project Zomboid usa UDP por padrão; você pode alterar para TCP se sua configuração exigir."
+                        : "Escolha TCP ou UDP conforme o protocolo usado para conexões dos jogadores."}
                   </small>
                 </label>
                 {input(

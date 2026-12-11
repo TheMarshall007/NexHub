@@ -43,10 +43,22 @@ export class ServerService {
       ...(typeof record["workingDirectory"] === "string"
         ? { workingDirectory: normalizeUserPath(record["workingDirectory"]) }
         : {}),
+      ...(typeof record["saveDirectory"] === "string"
+        ? { saveDirectory: normalizeUserPath(record["saveDirectory"]) }
+        : {}),
+      ...(typeof record["logDirectory"] === "string"
+        ? { logDirectory: normalizeUserPath(record["logDirectory"]) }
+        : {}),
     };
     const candidate = serverConfigSchema.parse(normalized);
     const executablePath = await this.validateExecutablePath(candidate.executablePath);
     const workingDirectory = await this.validateWorkingDirectory(candidate.workingDirectory);
+    const saveDirectory = candidate.saveDirectory
+      ? await resolveAuthorizedPath(candidate.saveDirectory, this.allowedRoots, "directory")
+      : undefined;
+    const logDirectory = candidate.logDirectory
+      ? await resolveAuthorizedPath(candidate.logDirectory, this.allowedRoots, "directory")
+      : undefined;
     const extension = path.extname(executablePath).toLowerCase();
     if (![".exe", ".bat", ".cmd", ".ps1", ".jar"].includes(extension)) {
       throw new Error("Formato de inicialização não suportado. Use .exe, .bat, .cmd, .ps1 ou .jar.");
@@ -56,7 +68,13 @@ export class ServerService {
         "Por segurança, scripts precisam carregar seus próprios argumentos; argumentos externos não são aceitos.",
       );
     }
-    return serverConfigSchema.parse({ ...candidate, executablePath, workingDirectory });
+    return serverConfigSchema.parse({
+      ...candidate,
+      executablePath,
+      workingDirectory,
+      ...(saveDirectory ? { saveDirectory } : {}),
+      ...(logDirectory ? { logDirectory } : {}),
+    });
   }
 
   async validateExecutablePath(input: string): Promise<string> {

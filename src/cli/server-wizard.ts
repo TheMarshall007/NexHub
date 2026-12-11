@@ -23,6 +23,7 @@ const idValue = z
 const adapterOptions = [
   { value: "generic" as const, label: "Genérico" },
   { value: "project-zomboid" as const, label: "Project Zomboid" },
+  { value: "enshrouded" as const, label: "Enshrouded Dedicated Server" },
 ];
 
 const labels: Partial<Record<Key, string>> = {
@@ -169,7 +170,11 @@ export async function runServerWizard(
     }
     draft = updateDraftField(draft, key, answer);
     if (key === "adapter")
-      draft = updateDraftField(draft, "gameProtocol", answer === "project-zomboid" ? "udp" : "tcp");
+      draft = updateDraftField(
+        draft,
+        "gameProtocol",
+        answer === "project-zomboid" || answer === "enshrouded" ? "udp" : "tcp",
+      );
     return true;
   };
 
@@ -234,6 +239,9 @@ export async function runServerWizard(
           },
           "Enter usa a pasta do executável",
         );
+      case "saveDirectory":
+      case "logDirectory":
+        return askText(key, (raw) => ({ value: raw.trim() || undefined }), "- para omitir");
       case "description":
       case "publicHost":
       case "shutdownInput":
@@ -326,14 +334,14 @@ export async function runServerWizard(
       const editable =
         candidate && visibleFields.includes(candidate) && !(editing && candidate === "id") ? candidate : undefined;
       if (!editable) {
-        const choice = await select({
+        const choice = await select<Key | "cancel">({
           message: "Revise a configuração",
           options: [
             ...visibleFields
               .filter((field) => !(editing && field === "id"))
               .map((field) => ({ value: field, label: labels[field] ?? field })),
             { value: "cancel", label: "Cancelar sem salvar" },
-          ],
+          ] as never,
         });
         if (isCancel(choice) || choice === "cancel") {
           cancel("Nenhuma alteração foi salva.");
@@ -372,7 +380,7 @@ export async function runServerWizard(
       message: "Escolha o campo que deseja editar",
       options: visibleFields
         .filter((key) => !(editing && key === "id"))
-        .map((key) => ({ value: key, label: labels[key] ?? key })),
+        .map((key) => ({ value: key, label: labels[key] ?? key })) as never,
     });
     if (isCancel(field)) {
       cancel("Nenhuma alteração foi salva.");

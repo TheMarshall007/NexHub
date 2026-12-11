@@ -171,3 +171,11 @@ scripts/          controle do bot e integração opcional com Agendador
 ## Roadmap
 
 Consulte [ROADMAP.md](ROADMAP.md). Nome sugerido do repositório remoto: `serverdock`. Descrição curta: `Local-first dedicated game server manager with Discord control.` O remoto será criado pelo usuário; não há `origin` de código configurado.
+
+# Enshrouded Dedicated Server
+
+O adaptador `enshrouded` inicia `enshrouded_server.exe` no diretório configurado, usa `queryPort` como porta UDP dos jogadores e importa do `enshrouded_server.json` somente `name`, `queryPort`, `slotCount`, `saveDirectory` e `logDirectory`. `userGroups` e quaisquer senhas não são lidos para o cadastro.
+
+Disponibilidade usa Steam A2S_INFO e os marcadores oficiais de log `HostOnline`/`Host_Online`. A2S_PLAYER usa o desafio padrão do protocolo Steam e expõe nomes quando a resposta da build os fornece; a instalação local examinada era o Steam build `27235125`, mas não foi iniciada para teste de rede, então a resposta ao vivo dessa build permanece sem validação. A contagem A2S_INFO é a fonte para desligamento por inatividade.
+
+No Windows, o processo é iniciado com console próprio e o encerramento pede CTRL+C nativo por `GenerateConsoleCtrlEvent`, aguardando o processo sair; não escreve comandos no stdin nem encerra à força. Se o sinal falhar ou o processo não sair dentro do timeout, o NexHost mantém o processo ativo e informa a falha. O servidor documenta salvamento automático periódico dos mundos no diretório `saveDirectory`; não há confirmação de save imediato via protocolo. Veja [FAQ oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16056312924957-Dedicated-Server-FAQ) e [configuração oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16055441447709-Dedicated-Server-Configuration).

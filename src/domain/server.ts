@@ -17,10 +17,12 @@ const serverConfigInputSchema = z
     id: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,47}$/),
     name: z.string().trim().min(1).max(80),
     game: z.string().trim().min(1).max(80),
-    adapter: z.enum(["generic", "project-zomboid"]),
+    adapter: z.enum(["generic", "project-zomboid", "enshrouded"]),
     description: z.string().max(500).default(""),
     executablePath: z.string().min(1),
     workingDirectory: z.string().min(1),
+    saveDirectory: z.string().max(1024).optional(),
+    logDirectory: z.string().max(1024).optional(),
     args: z.array(z.string().max(512)).max(64).default([]),
     environmentReferences: z.record(z.string(), z.string()).default({}),
     shutdownInput: z.string().max(256).optional(),
@@ -82,12 +84,22 @@ const serverConfigInputSchema = z
     }
     if (
       server.autoShutdownAfterMinutes !== undefined &&
-      (server.adapter !== "project-zomboid" || !server.rconPort || !server.rconPasswordEnv)
+      !(
+        (server.adapter === "project-zomboid" && server.rconPort && server.rconPasswordEnv) ||
+        (server.adapter === "enshrouded" && server.gamePort !== undefined)
+      )
     ) {
       context.addIssue({
         code: "custom",
         path: ["autoShutdownAfterMinutes"],
         message: "Desligamento por inatividade requer RCON configurado e confiável.",
+      });
+    }
+    if (server.adapter === "enshrouded" && server.gameProtocol !== undefined && server.gameProtocol !== "udp") {
+      context.addIssue({
+        code: "custom",
+        path: ["gameProtocol"],
+        message: "Enshrouded utiliza UDP para conexões e consulta.",
       });
     }
     const hasRcon = server.rconPort !== undefined || server.rconPasswordEnv !== undefined;
@@ -117,7 +129,8 @@ const serverConfigInputSchema = z
 export const serverConfigSchema = serverConfigInputSchema.transform(({ port, ...server }) => ({
   ...server,
   gamePort: server.gamePort ?? port,
-  gameProtocol: server.gameProtocol ?? (server.adapter === "project-zomboid" ? "udp" : "tcp"),
+  gameProtocol:
+    server.gameProtocol ?? (server.adapter === "project-zomboid" || server.adapter === "enshrouded" ? "udp" : "tcp"),
 }));
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;
