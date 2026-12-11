@@ -1,0 +1,45 @@
+{
+  "name": "serverdock",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Central local para gerenciamento seguro de servidores dedicados de jogos pelo Discord.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24.16.0"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier . --write",
+    "format:check": "prettier . --check",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "tsx src/cli.ts db:migrate",
+    "discord:register": "tsx src/cli.ts discord:register",
+    "setup": "tsx src/cli.ts setup",
+    "server:list": "tsx src/cli.ts server:list",
+    "server:add": "tsx src/cli.ts server:add",
+    "server:remove": "tsx src/cli.ts server:remove"
+  },
+  "dependencies": {
+    "discord.js": "^14.19.3",
+    "dotenv": "^16.4.7",
+    "pino": "^9.6.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@typescript-eslint/eslint-plugin": "^8.26.0",
+    "@typescript-eslint/parser": "^8.26.0",
+    "eslint": "^9.22.0",
+    "prettier": "^3.5.3",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  }
+}
