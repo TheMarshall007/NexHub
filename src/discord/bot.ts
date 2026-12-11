@@ -1,0 +1,396 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelType,
+  Client,
+  EmbedBuilder,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+  StringSelectMenuBuilder,
+  type NewsChannel,
+  type TextChannel,
+} from "discord.js";
+import type { ServerRepository } from "../db/server-repository.js";
+import type { ProcessManager } from "../services/process-manager.js";
+import { config } from "../config.js";
+import { logger } from "../logging/logger.js";
+import { getHostSnapshot } from "../host/resources.js";
+
+let lastPanelFingerprint: string | undefined;
+
+function isAdmin(userId: string): boolean {
+  return config.adminUserIds.includes(userId);
+}
+
+function hasRole(interaction: { member: unknown }, allowed: readonly string[]): boolean {
+  const member = interaction.member as { roles?: { cache?: Map<string, unknown> | { has(id: string): boolean } } };
+  return allowed.some((roleId) => member.roles?.cache?.has(roleId) ?? false);
+}
+
+function canStart(interaction: { user: { id: string }; member: unknown }): boolean {
+  return isAdmin(interaction.user.id) || hasRole(interaction, [...config.playerRoleIds, ...config.managerRoleIds]);
+}
+
+function canManage(interaction: { user: { id: string }; member: unknown }): boolean {
+  return isAdmin(interaction.user.id) || hasRole(interaction, config.managerRoleIds);
+}
+
+export function createBot(repository: ServerRepository, processManager: ProcessManager): Client {
+  if (!config.discordToken || !config.guildId)
+    throw new Error("Configure DISCORD_TOKEN e DISCORD_GUILD_ID para iniciar o bot.");
+  const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+
+  client.once(Events.ClientReady, (readyClient) => {
+    logger.info({ user: readyClient.user.tag }, "ServerDock conectado ao Discord");
+    if (config.statusChannelId) {
+      repository.setPanel(config.guildId!, config.statusChannelId, repository.getPanel()?.messageId ?? null);
+      void updatePanel(client, repository, processManager);
+      setInterval(() => void updatePanel(client, repository, processManager), config.panelUpdateSeconds * 1000).unref();
+    }
+  });
+
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.inGuild() || interaction.guildId !== config.guildId) {
+      if (interaction.isRepliable())
+        await interaction.reply({
+          content: "Este bot não está habilitado neste servidor Discord.",
+          flags: MessageFlags.Ephemeral,
+        });
+      return;
+    }
+
+    if (interaction.isAutocomplete()) {
+      const typed = interaction.options.getFocused().toLocaleLowerCase("pt-BR");
+      const options = repository
+        .list()
+        .filter((server) => server.name.toLocaleLowerCase("pt-BR").includes(typed) || server.id.includes(typed))
+        .slice(0, 25)
+        .map((server) => ({ name: `${server.name} · ${server.state}`, value: server.id }));
+      await interaction.respond(options);
+      return;
+    }
+
+    if (!interaction.isChatInputCommand()) return;
+    try {
+      if (interaction.commandName === "servers") {
+        const entries = repository
+          .list()
+          .filter((server) => server.enabled)
+          .map((server) => `• **${server.name}** (${server.game}) — ${server.state}`);
+        await interaction.reply({
+          content: entries.length ? entries.join("\n").slice(0, 1900) : "Nenhum servidor disponível.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      if (interaction.commandName === "host") {
+        const host = await getHostSnapshot();
+        await interaction.reply({
+          content: `Host disponível · CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb}/${host.totalMemoryMb} MB · disco livre ${host.freeDiskMb} MB · ${processManager.activeCount} processos gerenciados.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      if (interaction.commandName === "admin") {
+        if (!canManage(interaction)) {
+          repository.audit("discord.denied.admin", null, interaction.user.id, {
+            subcommand: interaction.options.getSubcommand(),
+          });
+          await interaction.reply({
+            content: "Você não tem autorização administrativa.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (interaction.options.getSubcommand() === "painel") {
+          await updatePanel(client, repository, processManager);
+          await interaction.reply({ content: "Atualização do painel solicitada.", flags: MessageFlags.Ephemeral });
+        } else {
+          const entries = repository.list().map((server) => `• ${server.id} · ${server.name} · ${server.state}`);
+          await interaction.reply({
+            content: entries.length ? entries.join("\n").slice(0, 1900) : "Nenhum servidor cadastrado.",
+            flags: MessageFlags.Ephemeral,
+          });
+        }
+        return;
+      }
+
+      const id = interaction.options.getString("servidor", true);
+      const server = repository.get(id);
+      if (!server || !server.enabled) {
+        await interaction.reply({ content: "Servidor não encontrado ou desabilitado.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (interaction.commandName === "status") {
+        await interaction.reply({
+          content: `**${server.name}** — ${server.state}\nJogo: ${server.game}${server.port ? `\nConexão: ${server.host}:${server.port}` : "\nConexão: não configurada"}`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (interaction.commandName === "connect") {
+        const address = server.publicHost ?? server.host;
+        await interaction.reply({
+          content: server.port
+            ? `**${server.name}**\nEndereço: \`${address}:${server.port}\``
+            : "As informações de conexão não foram cadastradas.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (interaction.commandName === "players") {
+        const players = await processManager.getPlayers(server);
+        const content =
+          players === null
+            ? "Este adaptador não conseguiu consultar jogadores; nenhum desligamento automático considera esse dado como zero."
+            : players.length
+              ? `Jogadores conectados (${players.length}):\n${players.map((name) => `• ${name}`).join("\n")}`
+              : "Nenhum jogador conectado.";
+        await interaction.reply({
+          content: content.slice(0, 1900),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (interaction.commandName === "uptime") {
+        const session = repository.lastSession(id);
+        if (!processManager.isManaged(id) || !session || session.stoppedAt) {
+          await interaction.reply({
+            content: `Atividade não confirmada. Estado: ${server.state}.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(session.startedAt)) / 1000));
+        await interaction.reply({
+          content: `Ativo há ${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (interaction.commandName === "start") {
+        if (!canStart(interaction)) {
+          repository.audit("discord.denied.start", id, interaction.user.id);
+          await interaction.reply({
+            content: "Você não tem autorização para iniciar servidores.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        try {
+          await processManager.start(server, interaction.user.id);
+          const updated = repository.get(id);
+          await interaction.editReply(`Solicitação processada. Estado atual: **${updated?.state ?? "UNKNOWN"}**.`);
+        } catch (error) {
+          await interaction.editReply(error instanceof Error ? error.message : "Falha ao iniciar o servidor.");
+        }
+        return;
+      }
+      if (interaction.commandName === "stop" || interaction.commandName === "restart") {
+        if (!canManage(interaction)) {
+          repository.audit(`discord.denied.${interaction.commandName}`, id, interaction.user.id);
+          await interaction.reply({
+            content: "Você não tem autorização para encerrar servidores.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        try {
+          if (interaction.commandName === "restart") await processManager.restart(server, interaction.user.id);
+          else await processManager.stop(server, interaction.user.id);
+          await interaction.editReply(
+            interaction.commandName === "restart" ? "Reinicialização concluída." : "Encerramento seguro confirmado.",
+          );
+        } catch (error) {
+          await interaction.editReply(error instanceof Error ? error.message : "Falha ao encerrar o servidor.");
+        }
+        return;
+      }
+    } catch (error) {
+      logger.error({ err: error }, "Falha ao processar interação Discord");
+      if (interaction.deferred || interaction.replied)
+        await interaction.editReply("Ocorreu um erro ao processar a solicitação.");
+      else
+        await interaction.reply({
+          content: "Ocorreu um erro ao processar a solicitação.",
+          flags: MessageFlags.Ephemeral,
+        });
+    }
+  });
+
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
+    if (interaction.isStringSelectMenu() && interaction.customId === "sd:server") {
+      const id = interaction.values[0];
+      const server = id ? repository.get(id) : undefined;
+      if (!server) {
+        await interaction.reply({ content: "Servidor não encontrado.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      const embed = new EmbedBuilder()
+        .setTitle(server.name)
+        .setDescription(`${server.game} · ${server.state}`)
+        .addFields(
+          { name: "Conexão", value: server.port ? `${server.host}:${server.port}` : "Não configurada", inline: true },
+          { name: "Jogadores", value: "Não suportado por este adaptador", inline: true },
+        );
+      const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`sd:action:start:${server.id}`)
+          .setLabel("Iniciar")
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(`sd:action:stop:${server.id}`)
+          .setLabel("Desligar")
+          .setStyle(ButtonStyle.Danger)
+          .setDisabled(!processManager.supportsShutdown(server) || !processManager.isManaged(server.id)),
+        new ButtonBuilder()
+          .setCustomId(`sd:action:restart:${server.id}`)
+          .setLabel("Reiniciar")
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(!processManager.supportsShutdown(server) || !processManager.isManaged(server.id)),
+      );
+      await interaction.reply({ embeds: [embed], components: [actions], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.isButton() && interaction.customId === "sd:refresh") {
+      await updatePanel(client, repository, processManager);
+      await interaction.reply({ content: "Painel atualizado.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (!interaction.isButton() || !interaction.customId.startsWith("sd:action:")) return;
+    const [, , action, id] = interaction.customId.split(":");
+    const server = id ? repository.get(id) : undefined;
+    if (!server) {
+      await interaction.reply({ content: "Servidor não encontrado.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (action === "start") {
+      if (!canStart(interaction)) {
+        repository.audit("discord.denied.start", id ?? null, interaction.user.id);
+        await interaction.reply({
+          content: "Você não tem autorização para iniciar servidores.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        await processManager.start(server, interaction.user.id);
+        await interaction.editReply(
+          `Solicitação processada. Estado atual: **${repository.get(server.id)?.state ?? "UNKNOWN"}**.`,
+        );
+      } catch (error) {
+        await interaction.editReply(error instanceof Error ? error.message : "Falha ao iniciar o servidor.");
+      }
+      return;
+    }
+    if (action === "stop" || action === "restart") {
+      if (!canManage(interaction)) {
+        repository.audit(`discord.denied.${action}`, id ?? null, interaction.user.id);
+        await interaction.reply({
+          content: "Você não tem autorização para encerrar servidores.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        if (action === "restart") await processManager.restart(server, interaction.user.id);
+        else await processManager.stop(server, interaction.user.id);
+        await interaction.editReply(
+          action === "restart" ? "Reinicialização concluída." : "Encerramento seguro confirmado.",
+        );
+      } catch (error) {
+        await interaction.editReply(error instanceof Error ? error.message : "Falha ao encerrar o servidor.");
+      }
+    }
+  });
+
+  return client;
+}
+
+async function updatePanel(
+  client: Client,
+  repository: ServerRepository,
+  processManager: ProcessManager,
+): Promise<void> {
+  if (!config.statusChannelId || !config.guildId) return;
+  try {
+    const channel = await client.channels.fetch(config.statusChannelId);
+    if (!channel || (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement)) {
+      logger.warn({ channelId: config.statusChannelId }, "Canal do painel ausente ou não é um canal de texto");
+      return;
+    }
+    const textChannel = channel as TextChannel | NewsChannel;
+    const servers = repository.list().slice(0, 24);
+    const host = await getHostSnapshot();
+    const embed = new EmbedBuilder()
+      .setTitle("ServerDock · servidores")
+      .setColor(0x3273dc)
+      .setDescription(
+        [
+          `Host: CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb} / ${host.totalMemoryMb} MB · disco livre ${host.freeDiskMb} MB`,
+          `Instâncias gerenciadas: ${processManager.activeCount} · Uptime do host: ${Math.floor(host.uptimeSeconds / 3600)} h`,
+          `Verificado: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}`,
+        ].join("\n"),
+      );
+    for (const server of servers) {
+      embed.addFields({
+        name: `${server.name} · ${server.state}`,
+        value: `${server.game}${server.port ? ` · ${server.host}:${server.port}` : ""}\nJogadores: não suportado · RAM estimada: ${server.estimatedRamMb} MB`,
+        inline: true,
+      });
+    }
+    if (servers.length === 0)
+      embed.addFields({ name: "Sem servidores cadastrados", value: "Cadastre uma instância pela CLI local." });
+
+    const components = [
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId("sd:server")
+          .setPlaceholder("Escolha um servidor para ver ações")
+          .setMinValues(1)
+          .setMaxValues(1)
+          .addOptions(
+            servers.length
+              ? servers.map((server) => ({
+                  label: server.name.slice(0, 100),
+                  description: `${server.game} · ${server.state}`.slice(0, 100),
+                  value: server.id,
+                }))
+              : [{ label: "Nenhum servidor cadastrado", value: "none" }],
+          )
+          .setDisabled(servers.length === 0),
+      ),
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId("sd:refresh").setLabel("Atualizar").setStyle(ButtonStyle.Secondary),
+      ),
+    ];
+    const payload = { embeds: [embed], components };
+    const fingerprint = JSON.stringify({
+      embed: embed.toJSON(),
+      components: components.map((component) => component.toJSON()),
+    });
+    const panel = repository.getPanel();
+    let message = panel?.messageId ? await textChannel.messages.fetch(panel.messageId).catch(() => null) : null;
+    if (!message) {
+      message = await textChannel.send(payload);
+      repository.setPanel(config.guildId, config.statusChannelId, message.id);
+      lastPanelFingerprint = fingerprint;
+      return;
+    }
+    if (lastPanelFingerprint === fingerprint) return;
+    await message.edit(payload);
+    lastPanelFingerprint = fingerprint;
+  } catch (error) {
+    logger.warn({ err: error }, "Falha ao atualizar o painel Discord");
+  }
+}

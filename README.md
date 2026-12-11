@@ -1,42 +1,142 @@
 # ServerDock
 
-Gerenciador local de servidores dedicados com controle pelo Discord. A aplicação é pensada para Windows e mantém caminhos, credenciais e cadastro administrativo no host.
+Central local para cadastrar e gerenciar servidores dedicados de jogos pelo Discord. A aplicação foi iniciada para Windows, com cadastro local, núcleo independente do Discord e adaptadores por jogo.
 
-## Estado
+## Estado atual
 
-Em desenvolvimento. O token do Discord não é necessário para rodar testes ou comandos locais. Nenhuma alteração será feita no servidor real de Project Zomboid sem autorização.
+Primeiro marco implementado em desenvolvimento. Já há cadastro local em SQLite, validação de caminhos, lançamento genérico, consulta TCP opcional, cliente Source RCON para Project Zomboid, comandos Discord, painel persistente, auditoria e métricas básicas do host.
 
-## Requisitos
+O processo real de Project Zomboid não foi iniciado nem alterado. Build Steam local observado: `26486687`; os scripts locais chamam Java diretamente. As configurações `NovoMundo.ini` e `servertest.ini` contêm `RCONPort=27015`, mas não têm senha RCON configurada. Sem credenciais Discord, integração real ainda não foi testada.
+
+Ainda faltam detecção de processos iniciados fora do bot, controle confiável de árvores de processos, desligamento do adaptador genérico, reconciliação após reinício, desligamento por inatividade, configuração de manutenção pelo Discord, lista real de jogadores no painel e leitura de CPU/RAM por servidor. O adaptador PZ só habilita RCON quando a instância tem porta e nome de variável de senha, e o processo recebe resposta RCON válida.
+
+## Tecnologias e requisitos
 
 - Windows 10/11 x64.
-- Node.js 24 LTS. O discord.js v14 foi escolhido para compatibilidade com Node 24.16 instalado nesta máquina.
+- Node.js 24 LTS (`>=24.16`), instalado na máquina como v24.16.0.
+- TypeScript strict, Discord.js v14, SQLite via `better-sqlite3`, Zod, Pino, ESLint, Prettier e Vitest.
 - Git.
 
-## Desenvolvimento
+Dependências instaladas localmente em `node_modules`. Cache npm ignorado em `.tooling/npm-cache`. `npm audit` retornou zero vulnerabilidades após a instalação atual.
+
+## Instalação e primeira execução
 
 ```powershell
 Copy-Item .env.example .env
+notepad .env
 npm.cmd install
-npm.cmd run db:migrate
-npm.cmd run dev
+npm.cmd run setup
+npm.cmd run build
 ```
 
-Use `npm.cmd` no PowerShell se a política local impedir carregar `npm.ps1`.
+No PowerShell, use `npm.cmd` quando a política bloquear `npm.ps1`. O banco e backups ficam em `data/`, ignorados pelo Git.
 
-## Configuração
+## Configuração do Discord
 
-Preencha `.env` com token, ID do servidor Discord e canal do painel. Nunca comite `.env`. Cadastre executáveis somente pela CLI local e configure `ALLOWED_SERVER_ROOTS` para diretórios dedicados controlados pelo usuário. Usuários Discord não podem escolher caminhos nem argumentos arbitrários.
+1. No Discord Developer Portal, crie uma aplicação e um bot. Guarde o token em `.env` como `DISCORD_TOKEN`; nunca o inclua no código, banco, log ou Git.
+2. Copie o ID da aplicação para `DISCORD_APPLICATION_ID` e o ID do servidor Discord autorizado para `DISCORD_GUILD_ID`.
+3. Convide com os escopos `bot` e `applications.commands`. Conceda somente acesso ao canal de texto do painel e uso de comandos: ver canal, enviar mensagens, incorporar links e ler o histórico para recuperar a mensagem existente. Não conceda Administrator.
+4. Configure `DISCORD_STATUS_CHANNEL_ID`, `DISCORD_PLAYER_ROLE_IDS`, `DISCORD_MANAGER_ROLE_IDS` e `DISCORD_ADMIN_USER_IDS`. IDs múltiplos são separados por vírgula.
+5. Registre os comandos de guild com `npm.cmd run discord:register` e inicie com `npm.cmd start`.
 
-## Scripts
+O bot usa Gateway com a intenção `Guilds`; não precisa de API pública, encaminhamento de portas do roteador nem intenções privilegiadas. Sem token, build e testes continuam funcionando.
 
-`dev`, `build`, `start`, `lint`, `lint:fix`, `format`, `format:check`, `typecheck`, `test`, `test:watch`, `db:migrate`, `discord:register` e `setup`.
+## Variáveis de ambiente
 
-## Segurança e limites
+| Variável                            | Uso                                                               |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| `DISCORD_TOKEN`                     | Token secreto do bot.                                             |
+| `DISCORD_APPLICATION_ID`            | ID da aplicação usado para registrar comandos.                    |
+| `DISCORD_GUILD_ID`                  | Único servidor Discord autorizado.                                |
+| `DISCORD_STATUS_CHANNEL_ID`         | Canal de texto para o painel persistente.                         |
+| `DISCORD_PLAYER_ROLE_IDS`           | Cargos que podem solicitar inicialização.                         |
+| `DISCORD_MANAGER_ROLE_IDS`          | Cargos administrativos para parar/reiniciar e comandos `/admin`.  |
+| `DISCORD_ADMIN_USER_IDS`            | IDs de usuários administradores.                                  |
+| `ALLOWED_SERVER_ROOTS`              | Raízes locais permitidas, separadas por `;` no Windows.           |
+| `DATA_DIR`                          | Diretório de banco, PID e backups.                                |
+| `HOST_MIN_FREE_MEMORY_MB`           | RAM mínima que deve continuar livre depois da reserva estimada.   |
+| `HOST_MAX_SERVERS`                  | Limite de instâncias ativas/inicializando, de 1 a 24.             |
+| `HOST_MIN_FREE_DISK_GB`             | Espaço livre mínimo no volume onde está o diretório de dados.     |
+| `PANEL_UPDATE_SECONDS`              | Intervalo do painel, de 15 a 3600 segundos; padrão 60.            |
+| Variável RCON escolhida no cadastro | Senha RCON da instância PZ. Só o nome da variável fica no SQLite. |
 
-- O bot não oferece terminal remoto nem executa comandos fornecidos pelo Discord.
-- A integração usa Gateway do Discord; nenhuma porta pública é necessária.
-- Credenciais não devem ir para banco, logs ou Git em texto claro.
-- O desligamento por inatividade exige consulta confiável de jogadores; falha de RCON não significa zero jogadores.
-- O Agendador de Tarefas só poderá ser configurado depois de proposta e autorização.
+O `.env` está ignorado pelo Git. Não passe a senha RCON pelo Discord. No cadastro local, informe o nome da variável (por exemplo `PZ_NOVO_MUNDO_RCON_PASSWORD`) e coloque o valor secreto somente no `.env`.
 
-Leia `SECURITY.md` e `ARCHITECTURE.md` conforme forem adicionados. Instruções completas e cadastro do Project Zomboid serão documentados após validação read-only da instalação local.
+## Cadastrar um servidor
+
+Defina `ALLOWED_SERVER_ROOTS` para a pasta específica do servidor, e não para uma raiz ampla como todo o perfil do usuário. Depois execute `npm.cmd run server:add`. O assistente local pede ID, nome, jogo, adaptador, executável ou script, diretório de trabalho, endereço público, porta, argumentos para `.exe`/`.jar`, referências de variáveis de ambiente e, para PZ, porta RCON e nome da variável da senha.
+
+Argumentos são JSON arrays, por exemplo `[]` ou `["-Xmx4G"]`. Referências de ambiente são um objeto JSON que mapeia o nome entregue ao jogo para uma variável já definida localmente. O valor real não é guardado no SQLite. Scripts `.bat`, `.cmd` e `.ps1` não recebem argumentos externos. O bot Discord nunca recebe caminhos, argumentos ou comandos de terminal.
+
+Comandos locais:
+
+```powershell
+npm.cmd run server:list
+npm.cmd run server:add
+npm.cmd run server:remove -- pz-novo-mundo
+npm.cmd run db:migrate
+npm.cmd run db:backup
+```
+
+## Project Zomboid
+
+O cadastro usa o adaptador `project-zomboid`. Com RCON ausente, o app pode iniciar um script cadastrado e distinguir processo ativo (`RUNNING`) de jogo confirmado (`ONLINE`). A consulta de jogadores, encerramento seguro, reinício e inatividade dependem de RCON autenticado. Falha de RCON nunca vira lista vazia de jogadores.
+
+Para habilitar RCON mais tarde, cada instância precisa de senha forte e exclusiva e de uma porta RCON exclusiva. Nas configurações observadas, `RCONPort=27015` já aparece nas duas instâncias e `RCONPassword` está ausente. Antes de habilitar, escolha portas sem conflito e configure a senha no `.ini` correspondente. RCON deve permanecer local; não abra a porta no roteador. O ServerDock usa loopback para conectar. Nenhum arquivo `.ini`, mundo, mod ou save foi alterado nesta etapa.
+
+As operações RCON implementadas usam `players`, `save` e `quit`. A lista só é considerada válida quando a resposta contém contagem reconhecível. Foram verificados em fixture local, não contra o servidor instalado. Consulte a ajuda do servidor após autorizar a configuração e antes de usar com o mundo real.
+
+## Comandos Discord disponíveis
+
+- `/servers`, `/status`, `/players`, `/connect`, `/uptime`, `/host`
+- `/start`, `/stop`, `/restart` (stop/restart só funcionam com adaptador e processo gerenciado compatíveis)
+- `/admin painel`, `/admin servidores`
+
+O painel salva ID de canal e mensagem no SQLite e edita a mensagem existente. Se ela for removida, o bot cria outra. Ele atualiza CPU/RAM/disco do host, estados, conexão e RAM estimada; não inventa lista de jogadores.
+
+## Execução no Windows
+
+```powershell
+npm.cmd run dev
+npm.cmd start
+npm.cmd run status:windows
+npm.cmd run start:windows
+npm.cmd run stop:windows
+npm.cmd run restart:windows
+```
+
+Os scripts start/stop controlam só o bot, nunca os processos dos jogos. `task:install` mostra a configuração proposta e exige que você digite `CREATE SERVERDOCK TASK` antes de registrar uma tarefa permanente. Ela inicia no boot, usa o executável Node absoluto e uma conta limitada que deve ser a mesma conta com acesso aos diretórios dos servidores. `task:remove` também pede confirmação. O instalador não foi executado nesta tarefa; nenhuma política, energia ou tarefa do Windows foi alterada.
+
+O computador precisa permanecer ligado, conectado à internet e fora de suspensão/hibernação para o bot responder. Nenhuma configuração de energia foi alterada.
+
+## Desenvolvimento e validação
+
+```powershell
+npm.cmd run build
+npm.cmd run typecheck
+npm.cmd run lint
+npm.cmd run format:check
+npm.cmd test
+npm.cmd audit
+```
+
+Os testes usam SQLite em memória, RCON fictício e um `.cmd` fixture que termina sozinho. Eles não iniciam nem encerram o Project Zomboid real.
+
+## Estrutura
+
+```text
+src/
+  adapters/       adaptador genérico, Project Zomboid e Source RCON
+  db/             schema versionado, repositório, backup
+  discord/        Gateway, comandos e painel persistente
+  domain/         validação e máquina de estados
+  host/           recursos do computador
+  security/       validação de caminhos
+  services/       cadastro e ciclo de processos
+tests/            regras, SQLite, RCON simulado e processo fictício
+scripts/          controle do bot e integração opcional com Agendador
+```
+
+## Roadmap
+
+Consulte [ROADMAP.md](ROADMAP.md). Nome sugerido do repositório remoto: `serverdock`. Descrição curta: `Local-first dedicated game server manager with Discord control.` O remoto será criado pelo usuário; não há `origin` de código configurado.

@@ -1,0 +1,29 @@
+$ErrorActionPreference = 'Stop'
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+$PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
+if (-not (Test-Path -LiteralPath $PidPath)) {
+    Write-Output 'ServerDock não possui arquivo PID ativo.'
+    exit 0
+}
+
+$Lock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
+$ProcessId = [int]$Lock.pid
+$Process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+if (-not $Process) {
+    Remove-Item -LiteralPath $PidPath -Force -ErrorAction SilentlyContinue
+    Write-Output 'O processo já encerrou; removi o PID obsoleto.'
+    exit 0
+}
+
+$NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+try { $ImagePath = $Process.Path } catch { $ImagePath = $null }
+if (-not $ImagePath) { throw "Não consegui confirmar o executável do PID $ProcessId. Não encerrei o processo." }
+if (-not [string]::Equals($ImagePath, $NodePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "O PID $ProcessId pertence a outro executável. Não encerrei o processo."
+}
+
+$Answer = Read-Host "Isso encerra somente o bot Node.js (PID $ProcessId); servidores de jogos ficam ativos. Digite STOP para continuar"
+if ($Answer -cne 'STOP') { Write-Output 'Cancelado.'; exit 0 }
+Stop-Process -Id $ProcessId -Confirm:$false
+Wait-Process -Id $ProcessId -Timeout 15 -ErrorAction SilentlyContinue
+Write-Output 'Solicitação de encerramento do bot enviada. Servidores de jogos não foram encerrados.'

@@ -1,0 +1,140 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { config } from "../config.js";
+
+export async function openDatabase(
+  filename = path.join(config.dataDir, "serverdock.sqlite"),
+): Promise<Database.Database> {
+  await mkdir(path.dirname(filename), { recursive: true });
+  const database = new Database(filename);
+  database.pragma("foreign_keys = ON");
+  database.pragma("journal_mode = WAL");
+  database.pragma("busy_timeout = 5000");
+  return database;
+}
+
+export function migrateDatabase(database: Database.Database): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    ) STRICT;
+  `);
+
+  const hasMigration = (version: number) =>
+    database.prepare("SELECT version FROM schema_migrations WHERE version = ?").get(version) !== undefined;
+  if (!hasMigration(1)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+      CREATE TABLE servers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        game TEXT NOT NULL,
+        adapter TEXT NOT NULL CHECK(adapter IN ('generic', 'project-zomboid')),
+        description TEXT NOT NULL DEFAULT '',
+        executable_path TEXT NOT NULL,
+        working_directory TEXT NOT NULL,
+        args_json TEXT NOT NULL,
+        host TEXT NOT NULL,
+        port INTEGER,
+        max_players INTEGER,
+        estimated_ram_mb INTEGER NOT NULL DEFAULT 1024,
+        rcon_port INTEGER,
+        rcon_password_env TEXT,
+        startup_timeout_seconds INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+        state TEXT NOT NULL DEFAULT 'OFFLINE',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX servers_enabled_idx ON servers(enabled, name);
+
+      CREATE TABLE audit_log (
+        id INTEGER PRIMARY KEY,
+        occurred_at TEXT NOT NULL,
+        actor_id TEXT,
+        action TEXT NOT NULL,
+        server_id TEXT REFERENCES servers(id) ON DELETE SET NULL,
+        details_json TEXT NOT NULL DEFAULT '{}'
+      ) STRICT;
+      CREATE INDEX audit_log_time_idx ON audit_log(occurred_at DESC);
+
+      CREATE TABLE server_sessions (
+        id INTEGER PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        started_at TEXT NOT NULL,
+        stopped_at TEXT,
+        exit_code INTEGER,
+        start_reason TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE discord_panel (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        guild_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        message_id TEXT,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE maintenance (
+        server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+        enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+        reason TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      INSERT INTO schema_migrations(version, applied_at) VALUES (1, datetime('now'));
+    `);
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(2)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      const columns = new Set(
+        (database.prepare("PRAGMA table_info(servers)").all() as { name: string }[]).map((row) => row.name),
+      );
+      if (!columns.has("rcon_port")) database.exec("ALTER TABLE servers ADD COLUMN rcon_port INTEGER");
+      if (!columns.has("rcon_password_env")) database.exec("ALTER TABLE servers ADD COLUMN rcon_password_env TEXT");
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(3)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      const columns = new Set(
+        (database.prepare("PRAGMA table_info(servers)").all() as { name: string }[]).map((row) => row.name),
+      );
+      if (!columns.has("environment_json")) {
+        database.exec("ALTER TABLE servers ADD COLUMN environment_json TEXT NOT NULL DEFAULT '{}'");
+      }
+      if (!columns.has("public_host")) database.exec("ALTER TABLE servers ADD COLUMN public_host TEXT");
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (3, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+}
+
+export async function createBackup(database: Database.Database, destination: string): Promise<void> {
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(path.dirname(destination), { recursive: true });
+  await database.backup(destination);
+}

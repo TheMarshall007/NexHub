@@ -1,0 +1,91 @@
+import { z } from "zod";
+
+export const serverStateSchema = z.enum([
+  "OFFLINE",
+  "STARTING",
+  "RUNNING",
+  "ONLINE",
+  "STOPPING",
+  "RESTARTING",
+  "ERROR",
+  "MAINTENANCE",
+  "UNKNOWN",
+]);
+
+export const serverConfigSchema = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,47}$/),
+    name: z.string().trim().min(1).max(80),
+    game: z.string().trim().min(1).max(80),
+    adapter: z.enum(["generic", "project-zomboid"]),
+    description: z.string().max(500).default(""),
+    executablePath: z.string().min(1),
+    workingDirectory: z.string().min(1),
+    args: z.array(z.string().max(512)).max(64).default([]),
+    environmentReferences: z.record(z.string(), z.string()).default({}),
+    host: z.string().default("127.0.0.1"),
+    publicHost: z.string().max(255).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    maxPlayers: z.number().int().min(1).max(10000).optional(),
+    estimatedRamMb: z.number().int().min(128).max(262144).default(1024),
+    rconPort: z.number().int().min(1).max(65535).optional(),
+    rconPasswordEnv: z
+      .string()
+      .regex(/^[A-Z][A-Z0-9_]{1,63}$/)
+      .optional(),
+    startupTimeoutSeconds: z.number().int().min(5).max(900).default(180),
+    enabled: z.boolean().default(true),
+  })
+  .superRefine((server, context) => {
+    const reservedEnvironment = new Set([
+      "PATH",
+      "COMSPEC",
+      "SYSTEMROOT",
+      "WINDIR",
+      "TEMP",
+      "TMP",
+      "USERPROFILE",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "PROGRAMDATA",
+    ]);
+    for (const [key, source] of Object.entries(server.environmentReferences)) {
+      if (
+        !/^[A-Z_][A-Z0-9_]{0,63}$/.test(key) ||
+        reservedEnvironment.has(key) ||
+        key.startsWith("DISCORD_") ||
+        key.startsWith("SERVERDOCK_") ||
+        !/^[A-Z_][A-Z0-9_]{0,63}$/.test(source)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["environmentReferences", key],
+          message: "Referência de variável de ambiente inválida ou reservada.",
+        });
+      }
+    }
+    const hasRcon = server.rconPort !== undefined || server.rconPasswordEnv !== undefined;
+    if (hasRcon && server.adapter !== "project-zomboid") {
+      context.addIssue({
+        code: "custom",
+        path: ["rconPort"],
+        message: "RCON está disponível somente no adaptador de Project Zomboid.",
+      });
+    }
+    if (server.adapter === "project-zomboid" && hasRcon && (!server.rconPort || !server.rconPasswordEnv)) {
+      context.addIssue({
+        code: "custom",
+        path: ["rconPort"],
+        message: "Informe a porta RCON e o nome da variável local que contém a senha.",
+      });
+    }
+  });
+
+export type ServerConfig = z.infer<typeof serverConfigSchema>;
+export type ServerState = z.infer<typeof serverStateSchema>;
+
+export interface ServerRecord extends ServerConfig {
+  state: ServerState;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -9,7 +9,7 @@
   },
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "npm run build && node --watch dist/index.js",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "lint": "eslint .",
@@ -19,27 +19,35 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:migrate": "tsx src/cli.ts db:migrate",
-    "discord:register": "tsx src/cli.ts discord:register",
-    "setup": "tsx src/cli.ts setup",
-    "server:list": "tsx src/cli.ts server:list",
-    "server:add": "tsx src/cli.ts server:add",
-    "server:remove": "tsx src/cli.ts server:remove"
+    "db:migrate": "npm run build && node dist/cli.js db:migrate",
+    "db:backup": "npm run build && node dist/cli.js db:backup",
+    "discord:register": "npm run build && node dist/cli.js discord:register",
+    "setup": "npm run build && node dist/cli.js setup",
+    "server:list": "npm run build && node dist/cli.js server:list",
+    "server:add": "npm run build && node dist/cli.js server:add",
+    "server:remove": "npm run build && node dist/cli.js server:remove",
+    "start:windows": "powershell.exe -NoProfile -File scripts/start.ps1",
+    "stop:windows": "powershell.exe -NoProfile -File scripts/stop.ps1",
+    "status:windows": "powershell.exe -NoProfile -File scripts/status.ps1",
+    "restart:windows": "powershell.exe -NoProfile -File scripts/restart.ps1",
+    "task:install": "powershell.exe -NoProfile -File scripts/install-task.ps1",
+    "task:remove": "powershell.exe -NoProfile -File scripts/remove-task.ps1"
   },
   "dependencies": {
-    "discord.js": "^14.19.3",
+    "better-sqlite3": "^13.2.0",
+    "discord.js": "^14.28.1",
     "dotenv": "^16.4.7",
     "pino": "^9.6.0",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.0.0",
-    "@typescript-eslint/eslint-plugin": "^8.26.0",
-    "@typescript-eslint/parser": "^8.26.0",
-    "eslint": "^9.22.0",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "eslint": "^10.16.0",
     "prettier": "^3.5.3",
-    "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "vitest": "^3.0.8"
+    "vitest": "^5.1.2"
   }
 }
