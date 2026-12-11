@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 
 const fixtureRoot = path.resolve("tests/fixtures");
 process.env["ALLOWED_SERVER_ROOTS"] = fixtureRoot;
+process.env["HOST_MIN_FREE_MEMORY_MB"] = "1";
 const { migrateDatabase } = await import("../src/db/database.js");
 const { ServerRepository } = await import("../src/db/server-repository.js");
 const { ProcessManager } = await import("../src/services/process-manager.js");
@@ -28,6 +29,7 @@ describe("managed process launch", () => {
       adapter: "generic",
       executablePath: path.join(fixtureRoot, "exit-check.cmd"),
       workingDirectory: fixtureRoot,
+      port: 49281,
       startupTimeoutSeconds: 5,
     });
     const manager = new ProcessManager(repository);

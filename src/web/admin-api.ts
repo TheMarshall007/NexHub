@@ -1,0 +1,394 @@
+import crypto from "node:crypto";
+import { access, realpath, stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import helmet from "@fastify/helmet";
+import secureSession from "@fastify/secure-session";
+import fastifyStatic from "@fastify/static";
+import { serverConfigSchema, type ServerRecord } from "../domain/server.js";
+import { ServerRepository } from "../db/server-repository.js";
+import { config } from "../config.js";
+import { getHostSnapshot } from "../host/resources.js";
+import { normalizeUserPath } from "../security/paths.js";
+import { ProcessManager } from "../services/process-manager.js";
+import { ServerService } from "../services/server-service.js";
+import { initializeWebToken, loadWebAuth } from "./auth.js";
+import { z } from "zod";
+
+declare module "@fastify/secure-session" {
+  interface SessionData {
+    admin: boolean;
+    csrf: string;
+    generation: number;
+  }
+}
+
+export interface AdminApiOptions {
+  repository: ServerRepository;
+  service: ServerService;
+  processManager: ProcessManager;
+  dataDir?: string;
+  port?: number;
+  adminToken?: string;
+  sessionKey?: Buffer;
+  discordStatus?: () => { configured: boolean; connected: boolean; user: string | null };
+  staticDirectory?: string;
+}
+
+const mutationMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const serverId = zServerId();
+const loginSchema = z.object({
+  token: z
+    .string()
+    .min(32)
+    .max(256)
+    .regex(/^[A-Za-z0-9_-]+$/),
+});
+const serverWriteSchema = serverConfigSchema;
+
+function zServerId() {
+  return /^[a-z0-9][a-z0-9_-]{1,47}$/;
+}
+
+function loopback(remoteAddress: string | undefined): boolean {
+  return remoteAddress === "127.0.0.1" || remoteAddress === "::1" || remoteAddress === "::ffff:127.0.0.1";
+}
+
+function serverView(server: ServerRecord, options: AdminApiOptions) {
+  return {
+    ...server,
+    createdAt: server.createdAt,
+    updatedAt: server.updatedAt,
+    hasRcon: Boolean(server.rconPort && server.rconPasswordEnv),
+    managed: options.processManager.isManaged(server.id),
+    supportsShutdown: options.processManager.supportsShutdown(server),
+    maintenance: options.repository.getMaintenance(server.id) ?? { enabled: false, reason: "", updatedAt: "" },
+  };
+}
+
+function csrfFrom(request: FastifyRequest): string | undefined {
+  const value = request.headers["x-csrf-token"];
+  return typeof value === "string" ? value : undefined;
+}
+
+function tokenMatches(left: string | undefined, right: unknown): boolean {
+  if (!left || typeof right !== "string") return false;
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function sessionAdmin(request: FastifyRequest, generation: number): boolean {
+  return request.session.get("admin") === true && request.session.get("generation") === generation;
+}
+
+function invalid(reply: FastifyReply, message: string, statusCode = 400) {
+  return reply.code(statusCode).send({ error: message });
+}
+
+export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyInstance> {
+  const dataDir = options.dataDir ?? config.dataDir;
+  const port = options.port ?? config.webAdminPort;
+  const expectedHost = `127.0.0.1:${port}`;
+  const expectedOrigin = `http://${expectedHost}`;
+  const auth = options.adminToken
+    ? {
+        sessionKey: options.sessionKey ?? crypto.randomBytes(32),
+        verify: (token: string) => tokenMatches(token, options.adminToken),
+      }
+    : await loadWebAuth(dataDir);
+  const app = Fastify({
+    logger: false,
+    trustProxy: false,
+    bodyLimit: 128 * 1024,
+    routerOptions: { maxParamLength: 100 },
+  });
+  let sessionGeneration = 0;
+
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", "data:"],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'none'"],
+        frameAncestors: ["'none'"],
+        formAction: ["'self'"],
+      },
+    },
+    crossOriginResourcePolicy: { policy: "same-origin" },
+    referrerPolicy: { policy: "no-referrer" },
+  });
+  await app.register(secureSession, {
+    key: auth.sessionKey,
+    cookieName: "serverdock_session",
+    cookie: { path: "/", httpOnly: true, secure: false, sameSite: "strict", maxAge: 3600 },
+  });
+
+  app.addHook("onRequest", async (request, reply) => {
+    if (!loopback(request.socket.remoteAddress)) return invalid(reply, "Loopback access only.", 403);
+    if (request.headers.host !== expectedHost) return invalid(reply, "Invalid Host header.", 421);
+    const origin = request.headers.origin;
+    const devOriginAllowed = process.env["SERVERDOCK_WEB_DEV_MODE"] === "1" && origin === "http://127.0.0.1:5173";
+    if (origin !== undefined && origin !== expectedOrigin && !devOriginAllowed)
+      return invalid(reply, "Invalid request origin.", 403);
+    if (mutationMethods.has(request.method) && origin !== expectedOrigin && !devOriginAllowed)
+      return invalid(reply, "Origin is required for changes.", 403);
+  });
+
+  const csrfPreHandler = async (request: FastifyRequest, reply: FastifyReply): Promise<boolean> => {
+    if (!tokenMatches(csrfFrom(request), request.session.get("csrf"))) {
+      invalid(reply, "CSRF validation failed.", 403);
+      return false;
+    }
+    return true;
+  };
+  const adminPreHandler = async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!sessionAdmin(request, sessionGeneration)) return invalid(reply, "Authentication required.", 401);
+    if (mutationMethods.has(request.method) && !(await csrfPreHandler(request, reply))) return;
+  };
+
+  app.get("/api/auth/csrf", async (request, reply) => {
+    let csrf = request.session.get("csrf");
+    if (typeof csrf !== "string") {
+      csrf = crypto.randomBytes(32).toString("base64url");
+      request.session.set("csrf", csrf);
+    }
+    return reply.header("Cache-Control", "no-store").send({ csrfToken: csrf });
+  });
+
+  app.post(
+    "/api/auth/login",
+    {
+      preHandler: async (request, reply) => {
+        if (!(await csrfPreHandler(request, reply))) return reply;
+      },
+    },
+    async (request, reply) => {
+      const body = loginSchema.safeParse(request.body);
+      if (!body.success) return invalid(reply, "Invalid token format.", 400);
+      const address = request.socket.remoteAddress ?? "unknown";
+      const bucket = loginFailures.get(address);
+      if (bucket && bucket.lockedUntil > Date.now()) return invalid(reply, "Too many attempts. Try again later.", 429);
+      if (!auth.verify(body.data.token)) {
+        const next =
+          bucket && bucket.windowStarted > Date.now() - 15 * 60_000
+            ? bucket
+            : { failures: 0, windowStarted: Date.now(), lockedUntil: 0 };
+        next.failures += 1;
+        if (next.failures >= 5) next.lockedUntil = Date.now() + 15 * 60_000;
+        loginFailures.set(address, next);
+        return invalid(reply, "Invalid admin token.", 401);
+      }
+      loginFailures.delete(address);
+      request.session.regenerate();
+      const csrf = crypto.randomBytes(32).toString("base64url");
+      request.session.set("admin", true);
+      request.session.set("csrf", csrf);
+      request.session.set("generation", sessionGeneration);
+      return reply.header("Cache-Control", "no-store").send({ authenticated: true, csrfToken: csrf });
+    },
+  );
+
+  app.get("/api/auth/session", async (request, reply) => {
+    return reply.header("Cache-Control", "no-store").send({
+      authenticated: sessionAdmin(request, sessionGeneration),
+      csrfToken: sessionAdmin(request, sessionGeneration) ? request.session.get("csrf") : null,
+    });
+  });
+
+  app.post("/api/auth/logout", { preHandler: adminPreHandler }, async (request, reply) => {
+    sessionGeneration += 1;
+    request.session.delete();
+    return reply.code(204).send();
+  });
+
+  app.get("/api/overview", { preHandler: adminPreHandler }, async () => ({
+    servers: options.repository.list().map((server) => serverView(server, options)),
+    host: await getHostSnapshot(),
+    managedCount: options.processManager.activeCount,
+    discord: options.discordStatus?.() ?? { configured: false, connected: false, user: null },
+  }));
+
+  app.get("/api/servers", { preHandler: adminPreHandler }, async () => ({
+    servers: options.repository.list().map((server) => serverView(server, options)),
+  }));
+  app.post("/api/servers", { preHandler: adminPreHandler }, async (request, reply) => {
+    const input = serverWriteSchema.safeParse(request.body);
+    if (!input.success)
+      return invalid(reply, input.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "));
+    try {
+      const server = await options.service.add(input.data);
+      options.repository.audit("web.server.added", server.id, "local-web", { adapter: server.adapter });
+      return reply.code(201).send({ server: serverView(options.repository.get(server.id)!, options) });
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Server validation failed.");
+    }
+  });
+
+  app.put("/api/servers/:id", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    const current = options.repository.get(id);
+    if (!current) return invalid(reply, "Server not found.", 404);
+    const input = serverWriteSchema.safeParse({ ...current, ...(request.body as Record<string, unknown>), id });
+    if (!input.success)
+      return invalid(reply, input.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "));
+    try {
+      const server = await options.service.update(id, input.data);
+      options.repository.audit("web.server.updated", id, "local-web", { adapter: server.adapter });
+      return { server: serverView(options.repository.get(id)!, options) };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Server validation failed.");
+    }
+  });
+
+  app.delete("/api/servers/:id", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    const server = options.repository.get(id);
+    if (!server) return invalid(reply, "Server not found.", 404);
+    if (server.state !== "OFFLINE" || options.processManager.isManaged(id))
+      return invalid(reply, "Stop and reconcile the server before removing its registration.", 409);
+    options.service.remove(id);
+    options.repository.audit("web.server.removed", id, "local-web");
+    return reply.code(204).send();
+  });
+
+  app.get("/api/servers/:id/players", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    const server = options.repository.get(id);
+    if (!server) return invalid(reply, "Server not found.", 404);
+    const players = await options.processManager.getPlayers(server);
+    return { players, supported: options.processManager.supportsShutdown(server) };
+  });
+
+  for (const action of ["start", "stop", "restart"] as const) {
+    app.post(`/api/servers/:id/${action}`, { preHandler: adminPreHandler }, async (request, reply) => {
+      const id = (request.params as { id: string }).id;
+      const server = options.repository.get(id);
+      if (!server) return invalid(reply, "Server not found.", 404);
+      try {
+        if (action === "start") await options.processManager.start(server, "local-web");
+        else if (action === "stop") await options.processManager.stop(server, "local-web");
+        else await options.processManager.restart(server, "local-web");
+        return { server: serverView(options.repository.get(id)!, options) };
+      } catch (error) {
+        return invalid(reply, error instanceof Error ? error.message : "Server operation failed.", 409);
+      }
+    });
+  }
+
+  app.put("/api/servers/:id/maintenance", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    const server = options.repository.get(id);
+    if (!server) return invalid(reply, "Server not found.", 404);
+    const body = request.body as { enabled?: unknown; reason?: unknown };
+    if (typeof body?.enabled !== "boolean" || typeof body.reason !== "string" || body.reason.length > 300)
+      return invalid(reply, "Invalid maintenance settings.");
+    if (options.processManager.isManaged(id) || !["OFFLINE", "MAINTENANCE"].includes(server.state))
+      return invalid(reply, "Maintenance can only be changed while the server is confirmed offline.", 409);
+    options.repository.setMaintenance(id, body.enabled, body.reason.trim());
+    options.repository.audit("web.server.maintenance", id, "local-web", { enabled: body.enabled });
+    return { server: serverView(options.repository.get(id)!, options) };
+  });
+
+  app.get("/api/host", { preHandler: adminPreHandler }, async () => getHostSnapshot());
+  app.get("/api/logs", { preHandler: adminPreHandler }, async (request) => {
+    const limit = Number((request.query as { limit?: string }).limit ?? 100);
+    return { audit: options.repository.listAudit(limit), sessions: options.repository.listSessions(limit) };
+  });
+  app.get(
+    "/api/discord",
+    { preHandler: adminPreHandler },
+    async () => options.discordStatus?.() ?? { configured: false, connected: false, user: null },
+  );
+
+  app.get("/api/settings", { preHandler: adminPreHandler }, async () => ({
+    allowedRoots: options.service.allowedRoots,
+    dataDirectory: dataDir,
+    webAddress: expectedOrigin,
+    discord: options.discordStatus?.() ?? { configured: false, connected: false, user: null },
+  }));
+
+  app.post("/api/settings/roots", { preHandler: adminPreHandler }, async (request, reply) => {
+    const body = request.body as { path?: unknown; action?: unknown };
+    if (typeof body?.path !== "string" || !["add", "remove"].includes(String(body.action)))
+      return invalid(reply, "Invalid directory request.");
+    let directory: string;
+    try {
+      directory = await realpath(path.resolve(normalizeUserPath(body.path)));
+      if (!(await stat(directory)).isDirectory()) return invalid(reply, "The selected path is not a directory.");
+    } catch {
+      return invalid(reply, "Directory does not exist or cannot be accessed.");
+    }
+    const environmentRoots = config.allowedServerRoots.map((root) => path.resolve(root));
+    const currentRoots = [...options.service.allowedRoots];
+    let next: string[];
+    if (body.action === "add") {
+      if (!currentRoots.includes(directory)) next = [...currentRoots, directory];
+      else next = currentRoots;
+      if (next.length > 20) return invalid(reply, "At most 20 directories can be authorized.");
+    } else {
+      if (environmentRoots.some((root) => path.resolve(root).toLowerCase() === directory.toLowerCase()))
+        return invalid(reply, "A directory configured in ALLOWED_SERVER_ROOTS cannot be removed here.");
+      const inUse = options.repository
+        .list()
+        .some((server) =>
+          [server.executablePath, server.workingDirectory].some(
+            (value) =>
+              value.toLowerCase().startsWith(`${directory.toLowerCase()}${path.sep}`) ||
+              value.toLowerCase() === directory.toLowerCase(),
+          ),
+        );
+      if (inUse) return invalid(reply, "This directory is used by a registered server.", 409);
+      next = currentRoots.filter((root) => root.toLowerCase() !== directory.toLowerCase());
+    }
+    options.repository.setSetting("allowedServerRoots", next);
+    options.repository.audit("web.settings.roots.updated", null, "local-web", {
+      action: body.action,
+      count: next.length,
+    });
+    return { allowedRoots: next };
+  });
+
+  const staticDirectory =
+    options.staticDirectory ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+  try {
+    await access(path.join(staticDirectory, "index.html"));
+    await app.register(fastifyStatic, { root: staticDirectory, prefix: "/", decorateReply: false });
+    app.setNotFoundHandler(async (request, reply) => {
+      if (request.url.startsWith("/api/")) return reply.code(404).send({ error: "Not found." });
+      return reply.type("text/html; charset=utf-8").sendFile("index.html", staticDirectory);
+    });
+  } catch {
+    app.get("/", async (_, reply) =>
+      reply.type("text/plain").send("ServerDock admin UI is not built. Run npm run web:build."),
+    );
+  }
+
+  app.setErrorHandler((error, _request, reply) => {
+    app.log.warn({ err: error }, "Local admin request failed");
+    return reply.code(500).send({ error: "Internal request error." });
+  });
+  await app.ready();
+  return app;
+}
+
+const loginFailures = new Map<string, { failures: number; windowStarted: number; lockedUntil: number }>();
+
+export async function startAdminApi(options: AdminApiOptions): Promise<FastifyInstance> {
+  const dataDir = options.dataDir ?? config.dataDir;
+  const initialToken = await initializeWebToken(dataDir);
+  if (initialToken) {
+    console.log("ServerDock local admin token (shown once; save it securely):");
+    console.log(initialToken);
+  }
+  const app = await buildAdminApi(options);
+  await app.listen({ host: "127.0.0.1", port: options.port ?? config.webAdminPort });
+  return app;
+}

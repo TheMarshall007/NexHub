@@ -6,8 +6,12 @@ import { ServerRepository } from "../db/server-repository.js";
 export class ServerService {
   constructor(
     private readonly repository: ServerRepository,
-    private readonly allowedRoots: readonly string[],
+    private readonly rootSource: readonly string[] | (() => readonly string[]),
   ) {}
+
+  get allowedRoots(): readonly string[] {
+    return typeof this.rootSource === "function" ? this.rootSource() : this.rootSource;
+  }
 
   async add(input: unknown): Promise<ServerConfig> {
     const server = await this.validate(input);

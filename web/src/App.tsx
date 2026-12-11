@@ -1,0 +1,1288 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import {
+  Activity,
+  ArrowDownToLine,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Clock3,
+  Command,
+  Cpu,
+  Database,
+  Edit3,
+  FileClock,
+  FolderPlus,
+  Gamepad2,
+  Gauge,
+  HardDrive,
+  LayoutDashboard,
+  ListChecks,
+  LogOut,
+  Menu,
+  Moon,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  Server,
+  Settings2,
+  ShieldCheck,
+  Sun,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
+import { api, authStatus, login, logout, type Overview, type ServerItem } from "./api";
+
+type Page = "overview" | "servers" | "settings" | "discord" | "logs";
+type FormInput = z.input<typeof serverConfigSchema>;
+
+const nav: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: "overview", label: "Visão geral", icon: LayoutDashboard },
+  { id: "servers", label: "Servidores", icon: Server },
+  { id: "settings", label: "Configurações", icon: Settings2 },
+  { id: "discord", label: "Discord", icon: Gamepad2 },
+  { id: "logs", label: "Logs e auditoria", icon: FileClock },
+];
+
+function formatMb(value: number): string {
+  return value >= 1024 ? `${(value / 1024).toFixed(1)} GB` : `${value} MB`;
+}
+
+function formatUptime(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  return days ? `${days}d ${hours}h` : `${hours}h ${Math.floor((seconds % 3600) / 60)}m`;
+}
+
+function statusClass(state: string): string {
+  if (["ONLINE", "RUNNING"].includes(state)) return "status status-good";
+  if (["STARTING", "STOPPING", "RESTARTING"].includes(state)) return "status status-warn";
+  if (["ERROR", "UNKNOWN"].includes(state)) return "status status-bad";
+  if (state === "MAINTENANCE") return "status status-maintenance";
+  return "status status-idle";
+}
+
+function Button({
+  className = "",
+  variant = "secondary",
+  children,
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "danger" | "ghost" }) {
+  return (
+    <button className={`button button-${variant} ${className}`} {...props}>
+      {children}
+    </button>
+  );
+}
+
+function LoginScreen({ onLogin }: { onLogin: () => Promise<void> }) {
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await login(token);
+      await onLogin();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Não foi possível entrar.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <main className="login-shell">
+      <div className="login-card">
+        <div className="brand-mark large">
+          <Server size={23} />
+        </div>
+        <p className="eyebrow">ADMINISTRAÇÃO LOCAL</p>
+        <h1>Bem-vindo ao ServerDock</h1>
+        <p className="muted">Acesse o painel com o token administrativo exibido no primeiro início do aplicativo.</p>
+        <form onSubmit={(event) => void submit(event)} className="stack gap-16">
+          <label className="field-label">
+            Token local
+            <input
+              autoComplete="current-password"
+              type="password"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              placeholder="Cole o token salvo em local seguro"
+              required
+            />
+          </label>
+          {error && <div className="inline-error">{error}</div>}
+          <Button variant="primary" disabled={busy || token.length < 32}>
+            {busy ? "Validando…" : "Entrar no painel"}
+            <ArrowUpRight size={16} />
+          </Button>
+        </form>
+        <div className="secure-note">
+          <ShieldCheck size={16} /> Este painel aceita conexões apenas deste computador.
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function MetricCard({
+  label,
+  value,
+  detail,
+  icon: Icon,
+  progress,
+  tone = "blue",
+}: {
+  label: string;
+  value: string;
+  detail: string;
+  icon: typeof Cpu;
+  progress?: number;
+  tone?: string;
+}) {
+  return (
+    <section className="metric-card">
+      <div className={`metric-icon tone-${tone}`}>
+        <Icon size={18} />
+      </div>
+      <div className="metric-label">{label}</div>
+      <div className="metric-value">{value}</div>
+      <div className="metric-detail">{detail}</div>
+      {progress !== undefined && (
+        <div className="progress">
+          <span style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ServerCard({
+  server,
+  onAction,
+  onEdit,
+  onRemove,
+  onPlayers,
+  onMaintenance,
+  busy,
+}: {
+  server: ServerItem;
+  onAction: (id: string, action: "start" | "stop" | "restart") => void;
+  onEdit: (server: ServerItem) => void;
+  onRemove: (server: ServerItem) => void;
+  onPlayers: (server: ServerItem) => void;
+  onMaintenance: (server: ServerItem) => void;
+  busy: boolean;
+}) {
+  const canStart =
+    server.enabled &&
+    server.port !== undefined &&
+    ["OFFLINE", "ERROR"].includes(server.state) &&
+    !server.maintenance.enabled;
+  const canStop = server.managed && server.supportsShutdown && ["RUNNING", "ONLINE"].includes(server.state);
+  return (
+    <article className="server-card">
+      <div className="server-card-head">
+        <div className="game-icon">
+          <Gamepad2 size={19} />
+        </div>
+        <div className="server-name-wrap">
+          <h3>{server.name}</h3>
+          <p>
+            {server.game} <span>·</span> {server.adapter === "project-zomboid" ? "Project Zomboid" : "Genérico"}
+          </p>
+        </div>
+        <span className={statusClass(server.state)}>
+          <i />
+          {server.state}
+        </span>
+      </div>
+      <div className="server-details">
+        <div>
+          <span>Conexão</span>
+          <strong>
+            {server.publicHost ?? server.host}
+            {server.port ? `:${server.port}` : " · não definida"}
+          </strong>
+        </div>
+        <div>
+          <span>RAM reservada</span>
+          <strong>{formatMb(server.estimatedRamMb)}</strong>
+        </div>
+        <div>
+          <span>Processo</span>
+          <strong>{server.managed ? "Gerenciado" : "Não vinculado"}</strong>
+        </div>
+      </div>
+      {server.maintenance.enabled && (
+        <div className="maintenance-banner">
+          <ShieldCheck size={14} /> Manutenção{server.maintenance.reason ? ` · ${server.maintenance.reason}` : " ativa"}
+        </div>
+      )}
+      <div className="server-card-footer">
+        <Button variant="primary" disabled={!canStart || busy} onClick={() => onAction(server.id, "start")}>
+          <ArrowUpRight size={15} /> Iniciar
+        </Button>
+        <Button disabled={!canStop || busy} onClick={() => onAction(server.id, "stop")}>
+          <ArrowDownToLine size={15} /> Desligar
+        </Button>
+        <button className="icon-button" title="Consultar jogadores" onClick={() => onPlayers(server)}>
+          <Users size={17} />
+        </button>
+        <button className="icon-button" title="Editar" onClick={() => onEdit(server)}>
+          <Edit3 size={16} />
+        </button>
+        <button className="icon-button danger-quiet" title="Remover cadastro" onClick={() => onRemove(server)}>
+          <Trash2 size={16} />
+        </button>
+      </div>
+      {!server.port && (
+        <p className="card-hint">
+          <CircleHelp size={14} /> Cadastre uma porta TCP local para habilitar inicialização segura.
+        </p>
+      )}
+      {server.state === "UNKNOWN" && (
+        <p className="card-hint">
+          <CircleHelp size={14} /> O estado precisa ser reconciliado após reiniciar o ServerDock.
+        </p>
+      )}
+      <button
+        className="maintenance-link"
+        disabled={server.managed || !["OFFLINE", "MAINTENANCE"].includes(server.state)}
+        onClick={() => onMaintenance(server)}
+      >
+        {server.maintenance.enabled ? "Sair da manutenção" : "Configurar manutenção"}
+        <ChevronRight size={14} />
+      </button>
+    </article>
+  );
+}
+
+function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose: () => void; onSaved: () => void }) {
+  const [review, setReview] = useState<ServerConfig>();
+  const [saving, setSaving] = useState(false);
+  const [argsText, setArgsText] = useState(JSON.stringify(server?.args ?? [], null, 2));
+  const [envText, setEnvText] = useState(JSON.stringify(server?.environmentReferences ?? {}, null, 2));
+  const form = useForm<FormInput, unknown, ServerConfig>({
+    resolver: zodResolver(serverConfigSchema),
+    mode: "onChange",
+    defaultValues: server
+      ? (server as unknown as FormInput)
+      : {
+          id: "server-01",
+          name: "",
+          game: "",
+          adapter: "generic",
+          description: "",
+          executablePath: "",
+          workingDirectory: "",
+          args: [],
+          environmentReferences: {},
+          shutdownTimeoutSeconds: 30,
+          shutdownWarningMinutes: 5,
+          startupGraceMinutes: 10,
+          host: "127.0.0.1",
+          estimatedRamMb: 1024,
+          startupTimeoutSeconds: 180,
+          enabled: true,
+        },
+  });
+  const currentName = form.watch("name");
+  const currentId = form.watch("id");
+  const autoId = useMemo(
+    () =>
+      currentName
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 48),
+    [currentName],
+  );
+  useEffect(() => {
+    if (!server && (!currentId || currentId === "server-01" || currentId.startsWith("server-")))
+      form.setValue("id", autoId.length > 1 ? autoId : "server-01", { shouldValidate: true });
+  }, [autoId, currentId, form, server]);
+
+  const editJson = (kind: "args" | "environmentReferences", raw: string) => {
+    const schema = kind === "args" ? z.array(z.string().max(512)).max(64) : z.record(z.string(), z.string());
+    try {
+      const parsed = schema.safeParse(JSON.parse(raw));
+      if (!parsed.success)
+        throw new Error(kind === "args" ? "Use um array JSON de argumentos." : "Use um objeto JSON de variáveis.");
+      form.setValue(kind, parsed.data as never, { shouldValidate: true, shouldDirty: true });
+      form.clearErrors(kind);
+    } catch (error) {
+      form.setError(kind, { type: "validate", message: error instanceof Error ? error.message : "JSON inválido." });
+    }
+  };
+
+  const reviewForm = form.handleSubmit((values) => setReview(values));
+  const save = async () => {
+    if (!review) return;
+    setSaving(true);
+    try {
+      await api.saveServer(server?.id, review);
+      onSaved();
+    } catch (error) {
+      form.setError("root", { message: error instanceof Error ? error.message : "Não foi possível salvar." });
+      setReview(undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const fieldError = (name: keyof FormInput) => form.formState.errors[name]?.message as string | undefined;
+  const input = (name: keyof FormInput, label: string, type = "text", hint?: string) => (
+    <label className="field-label">
+      {label}
+      <input
+        type={type}
+        step={type === "number" ? "1" : undefined}
+        disabled={saving}
+        {...form.register(
+          name,
+          type === "number" ? { setValueAs: (value) => (value === "" ? undefined : Number(value)) } : {},
+        )}
+      />
+      {hint && <small>{hint}</small>}
+      {fieldError(name) && <small className="field-error">{fieldError(name)}</small>}
+    </label>
+  );
+  const sectionError = form.formState.errors.root?.message;
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section className="form-modal" role="dialog" aria-modal="true" aria-labelledby="form-title">
+        <div className="modal-head">
+          <div>
+            <p className="eyebrow">CONFIGURAÇÃO DO SERVIDOR</p>
+            <h2 id="form-title">{server ? "Editar servidor" : "Adicionar servidor"}</h2>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Fechar">
+            <X size={20} />
+          </button>
+        </div>
+        {!review ? (
+          <form onSubmit={(event) => void reviewForm(event)} className="server-form">
+            <section className="form-section">
+              <div className="section-title">
+                <span>01</span>
+                <div>
+                  <h3>Identidade e inicialização</h3>
+                  <p>Dados usados para identificar e iniciar esta instância.</p>
+                </div>
+              </div>
+              <div className="form-grid">
+                {input("name", "Nome do servidor")}
+                {input(
+                  "id",
+                  "ID local",
+                  "text",
+                  server
+                    ? "O ID é mantido para preservar o histórico."
+                    : "Sugerido automaticamente; pode ser ajustado.",
+                )}
+                <label className="field-label">
+                  Jogo
+                  <input {...form.register("game")} />
+                  {fieldError("game") && <small className="field-error">{fieldError("game")}</small>}
+                </label>
+                <label className="field-label">
+                  Adaptador
+                  <select {...form.register("adapter")}>
+                    <option value="generic">Genérico</option>
+                    <option value="project-zomboid">Project Zomboid</option>
+                  </select>
+                  {fieldError("adapter") && <small className="field-error">{fieldError("adapter")}</small>}
+                </label>
+                <div className="span-2">
+                  {input(
+                    "executablePath",
+                    "Executável ou script",
+                    "text",
+                    "O caminho será validado no computador e dentro das pastas autorizadas.",
+                  )}
+                </div>
+                <div className="span-2">
+                  {input(
+                    "workingDirectory",
+                    "Diretório de trabalho",
+                    "text",
+                    "Por padrão, sugerimos a pasta do executável.",
+                  )}
+                </div>
+                <div className="span-2">
+                  <label className="field-label">
+                    Descrição
+                    <textarea rows={2} {...form.register("description")} />
+                    {fieldError("description") && <small className="field-error">{fieldError("description")}</small>}
+                  </label>
+                </div>
+              </div>
+            </section>
+            <section className="form-section">
+              <div className="section-title">
+                <span>02</span>
+                <div>
+                  <h3>Conexão e recursos</h3>
+                  <p>Endereço e limites usados na operação local.</p>
+                </div>
+              </div>
+              <div className="form-grid">
+                {input("host", "Host local")}
+                {input("publicHost", "Endereço público (opcional)")}
+                {input(
+                  "port",
+                  "Porta TCP do jogo",
+                  "number",
+                  "Necessária para verificar se já existe um processo atendendo.",
+                )}
+                {input("maxPlayers", "Limite de jogadores", "number")}
+                {input("estimatedRamMb", "RAM estimada (MB)", "number")}
+                <label className="field-label checkbox-field">
+                  <input type="checkbox" {...form.register("enabled")} /> Cadastro habilitado
+                </label>
+              </div>
+            </section>
+            <section className="form-section">
+              <div className="section-title">
+                <span>03</span>
+                <div>
+                  <h3>Encerramento e automação</h3>
+                  <p>Ative apenas os métodos configurados pelo jogo.</p>
+                </div>
+              </div>
+              <div className="form-grid">
+                {input("shutdownInput", "Comando stdin genérico (opcional)")}
+                {input("shutdownTimeoutSeconds", "Timeout de encerramento (s)", "number")}
+                {input(
+                  "autoShutdownAfterMinutes",
+                  "Desligar sem jogadores após (min)",
+                  "number",
+                  "Requer RCON PZ ativo e configurado.",
+                )}
+                {input("shutdownWarningMinutes", "Aviso antes de desligar (min)", "number")}
+                {input("startupGraceMinutes", "Carência após iniciar (min)", "number")}
+                {input("startupTimeoutSeconds", "Timeout de inicialização (s)", "number")}
+              </div>
+            </section>
+            <section className="form-section">
+              <div className="section-title">
+                <span>04</span>
+                <div>
+                  <h3>Referências locais</h3>
+                  <p>Informe nomes de variáveis, nunca os valores secretos.</p>
+                </div>
+              </div>
+              <div className="form-grid">
+                {input("rconPort", "Porta RCON local (opcional)", "number")}
+                {input("rconPasswordEnv", "Nome da variável de senha RCON")}
+                <div className="span-2">
+                  <label className="field-label">
+                    Argumentos JSON
+                    <textarea
+                      rows={3}
+                      spellCheck={false}
+                      value={argsText}
+                      onChange={(event) => {
+                        setArgsText(event.target.value);
+                        editJson("args", event.target.value);
+                      }}
+                    />
+                    {fieldError("args") && <small className="field-error">{fieldError("args")}</small>}
+                  </label>
+                </div>
+                <div className="span-2">
+                  <label className="field-label">
+                    Mapeamento de ambiente JSON
+                    <textarea
+                      rows={3}
+                      spellCheck={false}
+                      value={envText}
+                      onChange={(event) => {
+                        setEnvText(event.target.value);
+                        editJson("environmentReferences", event.target.value);
+                      }}
+                    />
+                    {fieldError("environmentReferences") && (
+                      <small className="field-error">{fieldError("environmentReferences")}</small>
+                    )}
+                  </label>
+                </div>
+              </div>
+            </section>
+            {sectionError && <div className="inline-error">{sectionError}</div>}
+            <div className="modal-actions">
+              <Button type="button" onClick={onClose}>
+                Cancelar
+              </Button>
+              <Button variant="primary" type="submit" disabled={!form.formState.isValid}>
+                Revisar resumo <ChevronRight size={16} />
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="review-pane">
+            <p className="muted">
+              Confira os valores antes de gravar. Nenhum processo do jogo será iniciado nesta etapa.
+            </p>
+            <div className="review-grid">
+              {Object.entries(review).map(([key, value]) => (
+                <div className="review-item" key={key}>
+                  <span>{key}</span>
+                  <strong>
+                    {Array.isArray(value) || typeof value === "object"
+                      ? JSON.stringify(value)
+                      : value === undefined
+                        ? "—"
+                        : String(value)}
+                  </strong>
+                </div>
+              ))}
+            </div>
+            {sectionError && <div className="inline-error">{sectionError}</div>}
+            <div className="modal-actions">
+              <Button onClick={() => setReview(undefined)}>Voltar e editar</Button>
+              <Button variant="primary" disabled={saving} onClick={() => void save()}>
+                <Check size={16} />
+                {saving ? "Salvando…" : "Confirmar e salvar"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function App() {
+  const [authenticated, setAuthenticated] = useState<boolean | undefined>();
+  const [overview, setOverview] = useState<Overview>();
+  const [settings, setSettings] = useState<{
+    allowedRoots: string[];
+    dataDirectory: string;
+    webAddress: string;
+    discord: Overview["discord"];
+  }>();
+  const [logs, setLogs] = useState<Awaited<ReturnType<typeof api.logs>>>();
+  const [page, setPage] = useState<Page>("overview");
+  const [formServer, setFormServer] = useState<ServerItem | null | undefined>();
+  const [toast, setToast] = useState<{ message: string; error?: boolean }>();
+  const [busyId, setBusyId] = useState<string>();
+  const [theme, setTheme] = useState<"dark" | "light">(
+    (localStorage.getItem("serverdock-theme") as "dark" | "light") ?? "dark",
+  );
+  const [mobileNav, setMobileNav] = useState(false);
+  const [players, setPlayers] = useState<{ name: string; value: string }>();
+  const [rootInput, setRootInput] = useState("");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("serverdock-theme", theme);
+  }, [theme]);
+
+  const refresh = useCallback(async () => {
+    const [nextOverview, nextSettings, nextLogs] = await Promise.all([
+      api.getOverview(),
+      api.getSettings(),
+      api.logs(),
+    ]);
+    setOverview(nextOverview);
+    setSettings(nextSettings);
+    setLogs(nextLogs);
+  }, []);
+
+  useEffect(() => {
+    void authStatus()
+      .then((result) => {
+        setAuthenticated(result.authenticated);
+        if (result.authenticated) void refresh();
+      })
+      .catch(() => setAuthenticated(false));
+  }, [refresh]);
+  useEffect(() => {
+    if (!authenticated || formServer !== undefined) return;
+    const timer = window.setInterval(() => {
+      void refresh().catch((error) => showToast(error, true));
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, formServer, refresh]);
+
+  const showToast = (error: unknown, isError = false) => {
+    const message = error instanceof Error ? error.message : String(error);
+    setToast({ message, ...(isError ? { error: true } : {}) });
+    window.setTimeout(() => setToast(undefined), 4200);
+  };
+
+  const afterLogin = async () => {
+    setAuthenticated(true);
+    await refresh();
+  };
+  const doAction = async (id: string, action: "start" | "stop" | "restart") => {
+    const actionName = { start: "iniciar", stop: "encerrar", restart: "reiniciar" }[action];
+    if (action !== "start" && !window.confirm(`Confirmar ${actionName} o servidor ${id}?`)) return;
+    setBusyId(id);
+    try {
+      await api.serverAction(id, action);
+      await refresh();
+      showToast(`Ação de ${actionName} solicitada.`);
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      setBusyId(undefined);
+    }
+  };
+  const removeServer = async (server: ServerItem) => {
+    if (!window.confirm(`Remover o cadastro “${server.name}”? O processo do jogo não será encerrado.`)) return;
+    try {
+      await api.removeServer(server.id);
+      await refresh();
+      showToast("Cadastro removido.");
+    } catch (error) {
+      showToast(error, true);
+    }
+  };
+  const maintenance = async (server: ServerItem) => {
+    const enabled = !server.maintenance.enabled;
+    const reason = enabled ? window.prompt("Motivo opcional da manutenção", server.maintenance.reason) : "";
+    if (enabled && reason === null) return;
+    try {
+      await api.setMaintenance(server.id, enabled, reason ?? "");
+      await refresh();
+      showToast(enabled ? "Modo de manutenção ativado." : "Modo de manutenção encerrado.");
+    } catch (error) {
+      showToast(error, true);
+    }
+  };
+  const viewPlayers = async (server: ServerItem) => {
+    try {
+      const result = await api.players(server.id);
+      setPlayers({
+        name: server.name,
+        value:
+          result.players === null
+            ? "Consulta indisponível. Falha não será interpretada como zero jogadores."
+            : result.players.length
+              ? result.players.join("\n")
+              : "Nenhum jogador conectado.",
+      });
+    } catch (error) {
+      showToast(error, true);
+    }
+  };
+  const saveRoot = async (action: "add" | "remove", path: string): Promise<boolean> => {
+    try {
+      const result = await api.root(action, path);
+      setSettings((current) => (current ? { ...current, allowedRoots: result.allowedRoots } : current));
+      showToast(action === "add" ? "Diretório autorizado." : "Diretório removido.");
+      return true;
+    } catch (error) {
+      showToast(error, true);
+      return false;
+    }
+  };
+
+  if (authenticated === undefined)
+    return (
+      <div className="loading-screen">
+        <div className="spinner" />
+        <span>Conectando ao ServerDock…</span>
+      </div>
+    );
+  if (!authenticated) return <LoginScreen onLogin={afterLogin} />;
+  const servers = overview?.servers ?? [];
+  const online = servers.filter((server) => ["ONLINE", "RUNNING"].includes(server.state)).length;
+  const discord = overview?.discord ?? { configured: false, connected: false, user: null };
+
+  return (
+    <div className="app-shell">
+      {mobileNav && <button className="nav-scrim" aria-label="Fechar navegação" onClick={() => setMobileNav(false)} />}
+      <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
+        <div className="brand">
+          <div className="brand-mark">
+            <Server size={20} />
+          </div>
+          <div>
+            <strong>ServerDock</strong>
+            <small>SERVER CONTROL</small>
+          </div>
+          <button className="icon-button mobile-close" onClick={() => setMobileNav(false)}>
+            <X size={18} />
+          </button>
+        </div>
+        <div className="workspace-chip">
+          <span className="local-dot" /> Local host <span className="chip-address">127.0.0.1</span>
+        </div>
+        <p className="nav-caption">WORKSPACE</p>
+        <nav>
+          {nav.map((item) => (
+            <button
+              key={item.id}
+              className={`nav-link ${page === item.id ? "nav-active" : ""}`}
+              onClick={() => {
+                setPage(item.id);
+                setMobileNav(false);
+              }}
+            >
+              <item.icon size={17} />
+              <span>{item.label}</span>
+              {item.id === "servers" && <b>{servers.length}</b>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="connection-box">
+            <span className="connection-icon">
+              <ShieldCheck size={17} />
+            </span>
+            <div>
+              <strong>Conexão privada</strong>
+              <small>Este painel é local</small>
+            </div>
+          </div>
+          <button className="nav-link" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            <span>Tema {theme === "dark" ? "claro" : "escuro"}</span>
+          </button>
+          <button
+            className="nav-link logout-link"
+            onClick={() =>
+              void logout()
+                .then(() => setAuthenticated(false))
+                .catch((error) => showToast(error, true))
+            }
+          >
+            <LogOut size={17} />
+            <span>Sair</span>
+          </button>
+        </div>
+        <div className="profile-row">
+          <div className="profile-avatar">SD</div>
+          <div>
+            <strong>Administrador local</strong>
+            <small>Controle total</small>
+          </div>
+          <MoreHorizontal size={18} />
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar">
+          <div className="topbar-title">
+            <button className="icon-button mobile-menu" onClick={() => setMobileNav(true)}>
+              <Menu size={20} />
+            </button>
+            <div>
+              <div className="breadcrumbs">
+                ServerDock <ChevronRight size={13} /> {nav.find((item) => item.id === page)?.label}
+              </div>
+              <h1>{nav.find((item) => item.id === page)?.label}</h1>
+            </div>
+          </div>
+          <div className="topbar-actions">
+            <span className="secure-pill">
+              <span className="local-dot" /> Local seguro
+            </span>
+            <button
+              className="icon-button"
+              onClick={() => void refresh().catch((error) => showToast(error, true))}
+              title="Atualizar dados"
+            >
+              <RefreshCw size={17} />
+            </button>
+            <div
+              className={`discord-indicator ${discord.connected ? "discord-on" : ""}`}
+              title={discord.connected ? `Conectado como ${discord.user}` : "Discord desconectado"}
+            >
+              <span /> Discord {discord.connected ? "ativo" : "offline"}
+            </div>
+          </div>
+        </header>
+        <div className="content-area">
+          {page === "overview" && (
+            <>
+              <div className="page-intro">
+                <div>
+                  <p className="eyebrow">MONITORAMENTO EM TEMPO REAL</p>
+                  <h2>Seus servidores, em um só lugar.</h2>
+                  <p className="muted">Visão local do host e do estado das instâncias gerenciadas.</p>
+                </div>
+                <Button onClick={() => setFormServer(null)}>
+                  <Plus size={16} /> Adicionar servidor
+                </Button>
+              </div>
+              <div className="metric-grid">
+                <MetricCard
+                  label="CPU DO HOST"
+                  value={`${overview?.host.cpuPercent.toFixed(0) ?? "—"}%`}
+                  detail="Uso total do processador"
+                  icon={Cpu}
+                  progress={overview?.host.cpuPercent}
+                />
+                <MetricCard
+                  label="MEMÓRIA RAM"
+                  value={overview ? formatMb(overview.host.totalMemoryMb - overview.host.freeMemoryMb) : "—"}
+                  detail={overview ? `${formatMb(overview.host.freeMemoryMb)} disponível` : "Aguardando dados"}
+                  icon={Activity}
+                  progress={overview ? (1 - overview.host.freeMemoryMb / overview.host.totalMemoryMb) * 100 : 0}
+                  tone="violet"
+                />
+                <MetricCard
+                  label="ARMAZENAMENTO LIVRE"
+                  value={overview ? formatMb(overview.host.freeDiskMb) : "—"}
+                  detail="Volume de dados do ServerDock"
+                  icon={HardDrive}
+                  tone="amber"
+                />
+                <MetricCard
+                  label="INSTÂNCIAS ATIVAS"
+                  value={`${online} / ${servers.length}`}
+                  detail={`${overview?.managedCount ?? 0} processos sob gerenciamento`}
+                  icon={Gauge}
+                  tone="green"
+                />
+              </div>
+              <section className="section-block">
+                <div className="section-head">
+                  <div>
+                    <h2>Servidores cadastrados</h2>
+                    <p>Estado e controles disponíveis para cada instância.</p>
+                  </div>
+                  <button className="text-link" onClick={() => setPage("servers")}>
+                    Ver todos <ArrowUpRight size={14} />
+                  </button>
+                </div>
+                {servers.length ? (
+                  <div className="server-grid">
+                    {servers.slice(0, 6).map((server) => (
+                      <ServerCard
+                        key={server.id}
+                        server={server}
+                        busy={busyId === server.id}
+                        onAction={(id, action) => void doAction(id, action)}
+                        onEdit={(value) => setFormServer(value)}
+                        onRemove={(value) => void removeServer(value)}
+                        onPlayers={(value) => void viewPlayers(value)}
+                        onMaintenance={(value) => void maintenance(value)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState onAdd={() => setFormServer(null)} />
+                )}
+              </section>
+              <div className="lower-grid">
+                <section className="surface-card">
+                  <div className="section-head compact">
+                    <div>
+                      <h2>Atividade recente</h2>
+                      <p>Últimas operações administrativas.</p>
+                    </div>
+                    <FileClock size={17} className="muted-icon" />
+                  </div>
+                  <div className="activity-list">
+                    {(logs?.audit ?? []).slice(0, 5).map((entry) => (
+                      <div className="activity-row" key={entry.id}>
+                        <span className="activity-dot" />
+                        <div>
+                          <strong>{entry.action}</strong>
+                          <small>
+                            {entry.serverId ?? "ServerDock"} · {new Date(entry.occurredAt).toLocaleString("pt-BR")}
+                          </small>
+                        </div>
+                      </div>
+                    ))}
+                    {!logs?.audit.length && <p className="muted">Nenhuma operação registrada ainda.</p>}
+                  </div>
+                </section>
+                <section className="surface-card">
+                  <div className="section-head compact">
+                    <div>
+                      <h2>Integrações</h2>
+                      <p>Serviços conectados a esta instância.</p>
+                    </div>
+                    <Command size={17} className="muted-icon" />
+                  </div>
+                  <div className="integration-row">
+                    <div className="integration-mark discord-mark">D</div>
+                    <div>
+                      <strong>Discord Gateway</strong>
+                      <small>
+                        {discord.configured ? (discord.user ?? "Credenciais configuradas") : "Ainda não configurado"}
+                      </small>
+                    </div>
+                    <span className={`mini-status ${discord.connected ? "mini-on" : ""}`}>
+                      <i />
+                      {discord.connected ? "Conectado" : "Offline"}
+                    </span>
+                  </div>
+                  <div className="integration-row">
+                    <div className="integration-mark db-mark">
+                      <Database size={16} />
+                    </div>
+                    <div>
+                      <strong>SQLite local</strong>
+                      <small>Banco compartilhado pelo ServerDock</small>
+                    </div>
+                    <span className="mini-status mini-on">
+                      <i />
+                      Pronto
+                    </span>
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
+
+          {page === "servers" && (
+            <>
+              <div className="page-intro">
+                <div>
+                  <p className="eyebrow">INSTÂNCIAS</p>
+                  <h2>Servidores dedicados</h2>
+                  <p className="muted">Cadastre, edite e acompanhe as instâncias locais.</p>
+                </div>
+                <Button variant="primary" onClick={() => setFormServer(null)}>
+                  <Plus size={16} /> Novo servidor
+                </Button>
+              </div>
+              {servers.length ? (
+                <div className="server-grid">
+                  {servers.map((server) => (
+                    <ServerCard
+                      key={server.id}
+                      server={server}
+                      busy={busyId === server.id}
+                      onAction={(id, action) => void doAction(id, action)}
+                      onEdit={(value) => setFormServer(value)}
+                      onRemove={(value) => void removeServer(value)}
+                      onPlayers={(value) => void viewPlayers(value)}
+                      onMaintenance={(value) => void maintenance(value)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <EmptyState onAdd={() => setFormServer(null)} />
+              )}
+            </>
+          )}
+
+          {page === "settings" && (
+            <>
+              <div className="page-intro">
+                <div>
+                  <p className="eyebrow">SEGURANÇA E AMBIENTE</p>
+                  <h2>Configurações locais</h2>
+                  <p className="muted">Controle onde o ServerDock pode executar arquivos cadastrados.</p>
+                </div>
+              </div>
+              <div className="settings-layout">
+                <section className="surface-card settings-card">
+                  <div className="section-head compact">
+                    <div>
+                      <h2>Pastas autorizadas</h2>
+                      <p>Executáveis e diretórios de trabalho precisam estar dentro destas pastas.</p>
+                    </div>
+                    <ShieldCheck size={19} className="muted-icon" />
+                  </div>
+                  <div className="root-list">
+                    {(settings?.allowedRoots ?? []).map((root) => (
+                      <div className="root-row" key={root}>
+                        <div className="root-icon">
+                          <HardDrive size={16} />
+                        </div>
+                        <code>{root}</code>
+                        <button
+                          className="icon-button danger-quiet"
+                          title="Revogar acesso"
+                          onClick={() => void saveRoot("remove", root)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    ))}
+                    {!settings?.allowedRoots.length && (
+                      <div className="empty-inline">
+                        Nenhum diretório autorizado. Adicione uma pasta dedicada antes de cadastrar servidores.
+                      </div>
+                    )}
+                  </div>
+                  <form
+                    className="root-add"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (rootInput.trim()) void saveRoot("add", rootInput).then((saved) => saved && setRootInput(""));
+                    }}
+                  >
+                    <input
+                      value={rootInput}
+                      onChange={(event) => setRootInput(event.target.value)}
+                      placeholder={"C:\\Games\\DedicatedServers"}
+                      aria-label="Caminho da pasta para autorizar"
+                    />
+                    <Button type="submit" disabled={!rootInput.trim()}>
+                      <FolderPlus size={16} /> Autorizar pasta
+                    </Button>
+                  </form>
+                  <div className="security-callout">
+                    <ShieldCheck size={17} />
+                    <span>
+                      O caminho é resolvido pelo sistema de arquivos antes de ser salvo. Pastas usadas por servidores
+                      não podem ser removidas.
+                    </span>
+                  </div>
+                </section>
+                <section className="surface-card settings-card">
+                  <div className="section-head compact">
+                    <div>
+                      <h2>Instância</h2>
+                      <p>Valores ativos do painel local.</p>
+                    </div>
+                    <Settings2 size={18} className="muted-icon" />
+                  </div>
+                  <div className="setting-info">
+                    <span>Endereço</span>
+                    <strong>{settings?.webAddress ?? "http://127.0.0.1:3210"}</strong>
+                  </div>
+                  <div className="setting-info">
+                    <span>Diretório de dados</span>
+                    <strong className="wrap-code">{settings?.dataDirectory ?? "—"}</strong>
+                  </div>
+                  <div className="setting-info">
+                    <span>Host permitido</span>
+                    <strong>127.0.0.1 somente</strong>
+                  </div>
+                  <div className="setting-info">
+                    <span>Token e sessão</span>
+                    <strong>Armazenados localmente fora do Git</strong>
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
+
+          {page === "discord" && (
+            <>
+              <div className="page-intro">
+                <div>
+                  <p className="eyebrow">INTEGRAÇÃO</p>
+                  <h2>Discord Gateway</h2>
+                  <p className="muted">Estado da conexão e do painel persistente.</p>
+                </div>
+              </div>
+              <section className="surface-card discord-card">
+                <div className="discord-hero">
+                  <div className="discord-big">D</div>
+                  <div>
+                    <p className="eyebrow">BOT SERVERDOCK</p>
+                    <h2>
+                      {discord.connected
+                        ? "Conectado"
+                        : discord.configured
+                          ? "Credenciais configuradas"
+                          : "Não configurado"}
+                    </h2>
+                    <p className="muted">
+                      {discord.connected
+                        ? `Sessão ativa como ${discord.user}.`
+                        : "Configure o bot no arquivo local .env e reinicie o ServerDock para conectar."}
+                    </p>
+                  </div>
+                  <span className={`status ${discord.connected ? "status-good" : "status-idle"}`}>
+                    <i />
+                    {discord.connected ? "ONLINE" : "OFFLINE"}
+                  </span>
+                </div>
+                <div className="discord-facts">
+                  <div>
+                    <span>Gateway</span>
+                    <strong>{discord.connected ? "Sessão ativa" : "Aguardando credenciais"}</strong>
+                  </div>
+                  <div>
+                    <span>Token</span>
+                    <strong>Nunca exibido neste painel</strong>
+                  </div>
+                  <div>
+                    <span>Operação</span>
+                    <strong>Mesmo núcleo de processos local</strong>
+                  </div>
+                </div>
+                <div className="security-callout">
+                  <ShieldCheck size={17} />
+                  <span>O conteúdo do .env e o token do bot não são enviados ao navegador.</span>
+                </div>
+              </section>
+            </>
+          )}
+
+          {page === "logs" && (
+            <>
+              <div className="page-intro">
+                <div>
+                  <p className="eyebrow">TRILHA DE OPERAÇÕES</p>
+                  <h2>Logs e auditoria</h2>
+                  <p className="muted">Eventos administrativos e sessões de processo registrados no SQLite.</p>
+                </div>
+                <Button onClick={() => void refresh().catch((error) => showToast(error, true))}>
+                  <RefreshCw size={15} /> Atualizar
+                </Button>
+              </div>
+              <section className="surface-card table-card">
+                <div className="section-head compact">
+                  <div>
+                    <h2>Auditoria</h2>
+                    <p>Eventos mais recentes</p>
+                  </div>
+                  <ListChecks size={18} className="muted-icon" />
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Horário</th>
+                        <th>Ação</th>
+                        <th>Servidor</th>
+                        <th>Ator</th>
+                        <th>Detalhes</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(logs?.audit ?? []).map((entry) => (
+                        <tr key={entry.id}>
+                          <td>{new Date(entry.occurredAt).toLocaleString("pt-BR")}</td>
+                          <td>
+                            <span className="event-tag">{entry.action}</span>
+                          </td>
+                          <td>{entry.serverId ?? "—"}</td>
+                          <td>{entry.actorId ?? "local"}</td>
+                          <td>{Object.keys(entry.details).length ? JSON.stringify(entry.details) : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {!logs?.audit.length && <p className="empty-inline">Nenhum evento registrado.</p>}
+                </div>
+              </section>
+              <section className="surface-card table-card">
+                <div className="section-head compact">
+                  <div>
+                    <h2>Sessões de processo</h2>
+                    <p>Inícios e encerramentos do ciclo de vida</p>
+                  </div>
+                  <Clock3 size={18} className="muted-icon" />
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Início</th>
+                        <th>Servidor</th>
+                        <th>Motivo</th>
+                        <th>Encerrado</th>
+                        <th>Exit code</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(logs?.sessions ?? []).map((session) => (
+                        <tr key={session.id}>
+                          <td>{new Date(session.startedAt).toLocaleString("pt-BR")}</td>
+                          <td>{session.serverId}</td>
+                          <td>{session.startReason}</td>
+                          <td>
+                            {session.stoppedAt ? new Date(session.stoppedAt).toLocaleString("pt-BR") : "Em andamento"}
+                          </td>
+                          <td>{session.exitCode ?? "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {!logs?.sessions.length && <p className="empty-inline">Nenhuma sessão registrada.</p>}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+        <footer className="app-footer">
+          <span>
+            ServerDock <b>·</b> Local-first server control
+          </span>
+          <span>
+            <span className="local-dot" /> Protegido em loopback <b>·</b>{" "}
+            {overview ? formatUptime(overview.host.uptimeSeconds) : ""} uptime do host
+          </span>
+        </footer>
+      </main>
+      {formServer !== undefined && (
+        <ServerForm
+          server={formServer ?? undefined}
+          onClose={() => setFormServer(undefined)}
+          onSaved={() => {
+            setFormServer(undefined);
+            void refresh().then(() => showToast("Configuração salva."));
+          }}
+        />
+      )}
+      {players && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPlayers(undefined);
+          }}
+        >
+          <section className="players-modal" role="dialog" aria-modal="true">
+            <div className="modal-head">
+              <div>
+                <p className="eyebrow">STATUS DO JOGO</p>
+                <h2>{players.name}</h2>
+              </div>
+              <button className="icon-button" onClick={() => setPlayers(undefined)}>
+                <X size={19} />
+              </button>
+            </div>
+            <pre>{players.value}</pre>
+            <Button onClick={() => setPlayers(undefined)}>Fechar</Button>
+          </section>
+        </div>
+      )}
+      {toast && (
+        <div className={`toast ${toast.error ? "toast-error" : ""}`}>
+          <span>{toast.error ? <X size={16} /> : <Check size={16} />}</span>
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmptyState({ onAdd }: { onAdd: () => void }) {
+  return (
+    <div className="empty-state">
+      <div className="empty-illustration">
+        <Server size={26} />
+        <span />
+        <span />
+      </div>
+      <h3>Nenhuma instância cadastrada</h3>
+      <p>Adicione um servidor dedicado para acompanhar seu estado e usar os controles locais.</p>
+      <Button variant="primary" onClick={onAdd}>
+        <Plus size={16} /> Cadastrar servidor
+      </Button>
+    </div>
+  );
+}
+
+export default App;

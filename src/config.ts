@@ -17,6 +17,8 @@ const envSchema = z.object({
   HOST_MAX_SERVERS: z.coerce.number().int().min(1).max(24).default(3),
   HOST_MIN_FREE_DISK_GB: z.coerce.number().int().positive().default(20),
   PANEL_UPDATE_SECONDS: z.coerce.number().int().min(15).max(3600).default(60),
+  WEB_ADMIN_ENABLED: z.enum(["true", "false"]).default("true"),
+  WEB_ADMIN_PORT: z.coerce.number().int().min(1024).max(65535).default(3210),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -47,4 +49,6 @@ export const config = {
   maxServers: values.HOST_MAX_SERVERS,
   minFreeDiskGb: values.HOST_MIN_FREE_DISK_GB,
   panelUpdateSeconds: values.PANEL_UPDATE_SECONDS,
+  webAdminEnabled: values.WEB_ADMIN_ENABLED === "true",
+  webAdminPort: values.WEB_ADMIN_PORT,
 };

@@ -9,12 +9,50 @@ import { registerCommands } from "./discord/register-commands.js";
 import { exportConfiguration, parseImportConfiguration } from "./cli/config-file.js";
 import { runServerWizard } from "./cli/server-wizard.js";
 import { normalizeUserPath } from "./security/paths.js";
+import { initializeWebToken } from "./web/auth.js";
 
 async function main(): Promise<void> {
   const action = process.argv[2] ?? "help";
   if (action === "discord:register") {
     await registerCommands();
     console.log("Guild commands registered.");
+    return;
+  }
+  if (action === "web:token") {
+    const lockPath = path.join(config.dataDir, "serverdock.pid");
+    try {
+      const lock = JSON.parse(await readFile(lockPath, "utf8")) as { pid?: unknown };
+      if (typeof lock.pid === "number") {
+        try {
+          process.kill(lock.pid, 0);
+          throw new Error("Stop ServerDock before rotating the local admin token.");
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith("Stop ServerDock")) throw error;
+          if (error instanceof Error && "code" in error && error.code !== "ESRCH") {
+            throw new Error("Cannot verify ServerDock process state; token was not changed.");
+          }
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+    let reset = false;
+    try {
+      await readFile(path.join(config.dataDir, "web-admin-auth.json"));
+      const approved = await confirm({ message: "Replace the local admin token and invalidate browser sessions?" });
+      if (isCancel(approved) || !approved) {
+        cancel("Token unchanged.");
+        return;
+      }
+      reset = true;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+    const token = await initializeWebToken(config.dataDir, reset);
+    if (token) {
+      console.log("Copy this local admin token now; it is shown only once:");
+      console.log(token);
+    }
     return;
   }
 
@@ -24,6 +62,13 @@ async function main(): Promise<void> {
   const service = new ServerService(repository, config.allowedServerRoots);
   try {
     if (action === "setup" || action === "db:migrate") {
+      if (action === "setup") {
+        const token = await initializeWebToken(config.dataDir);
+        if (token) {
+          console.log("Copy this local admin token now; it is shown only once:");
+          console.log(token);
+        }
+      }
       console.log(`SQLite database ready in ${config.dataDir}.`);
       console.log("No game server was started and no game configuration was changed.");
       return;
@@ -126,7 +171,7 @@ async function main(): Promise<void> {
       return;
     }
     console.log(
-      "Commands: setup, db:migrate, db:backup, server:list, server:add, server:edit, server:import, server:export, server:remove, discord:register.",
+      "Commands: setup, db:migrate, db:backup, web:token, server:list, server:add, server:edit, server:import, server:export, server:remove, discord:register.",
     );
   } finally {
     database.close();

@@ -6,6 +6,10 @@ import { ProcessManager } from "./services/process-manager.js";
 import { createBot } from "./discord/bot.js";
 import { config } from "./config.js";
 import { logger } from "./logging/logger.js";
+import { ServerService } from "./services/server-service.js";
+import { startAdminApi } from "./web/admin-api.js";
+import type { Client } from "discord.js";
+import type { FastifyInstance } from "fastify";
 
 async function acquireInstanceLock(): Promise<() => Promise<void>> {
   const filename = path.join(config.dataDir, "serverdock.pid");
@@ -74,39 +78,71 @@ async function acquireInstanceLock(): Promise<() => Promise<void>> {
 }
 
 async function main(): Promise<void> {
-  if (!config.discordToken || !config.guildId) {
-    throw new Error("Configure DISCORD_TOKEN e DISCORD_GUILD_ID antes de iniciar o bot.");
-  }
   const database = await openDatabase();
   migrateDatabase(database);
-  const releaseLock = await acquireInstanceLock();
-  const repository = new ServerRepository(database);
-  repository.markUnknownAfterRestart();
-  const processManager = new ProcessManager(repository);
-  const client = createBot(repository, processManager);
+  let releaseLock: (() => Promise<void>) | undefined;
+  let client: Client | undefined;
+  let adminApi: FastifyInstance | undefined;
   try {
-    await client.login(config.discordToken);
+    releaseLock = await acquireInstanceLock();
+    const repository = new ServerRepository(database);
+    repository.markUnknownAfterRestart();
+    const roots = () => repository.getSetting<string[]>("allowedServerRoots") ?? config.allowedServerRoots;
+    const service = new ServerService(repository, roots);
+    const processManager = new ProcessManager(repository);
+
+    if (config.webAdminEnabled) {
+      adminApi = await startAdminApi({
+        repository,
+        service,
+        processManager,
+        discordStatus: () => ({
+          configured: Boolean(config.discordToken && config.guildId),
+          connected: client?.isReady() ?? false,
+          user: client?.user?.tag ?? null,
+        }),
+      });
+    }
+
+    if (config.discordToken && config.guildId) {
+      client = createBot(repository, processManager);
+      try {
+        await client.login(config.discordToken);
+      } catch {
+        client.destroy();
+        client = undefined;
+        logger.warn("Discord login failed; local admin panel remains active");
+      }
+    } else {
+      logger.info("Discord is not configured; local admin panel can run independently");
+    }
   } catch (error) {
-    client.destroy();
+    client?.destroy();
+    if (adminApi) await adminApi.close();
     database.close();
-    await releaseLock();
+    await releaseLock?.();
     throw error;
   }
+
   let closing = false;
   const close = async () => {
     if (closing) return;
     closing = true;
-    logger.info("Encerrando ServerDock");
-    client.destroy();
+    logger.info("Stopping ServerDock");
+    client?.destroy();
+    if (adminApi) await adminApi.close();
     database.close();
-    await releaseLock();
+    await releaseLock?.();
   };
   process.once("SIGINT", () => void close());
   process.once("SIGTERM", () => void close());
-  logger.info("ServerDock inicializado");
+  logger.info(
+    { web: config.webAdminEnabled ? `http://127.0.0.1:${config.webAdminPort}` : "disabled" },
+    "ServerDock started",
+  );
 }
 
 main().catch((error: unknown) => {
-  logger.fatal({ err: error }, "Falha ao iniciar ServerDock");
+  logger.fatal({ err: error }, "ServerDock failed to start");
   process.exitCode = 1;
 });

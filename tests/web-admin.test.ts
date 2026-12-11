@@ -1,0 +1,165 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { migrateDatabase } from "../src/db/database.js";
+import { ServerRepository } from "../src/db/server-repository.js";
+import { ProcessManager } from "../src/services/process-manager.js";
+import { ServerService } from "../src/services/server-service.js";
+import { buildAdminApi } from "../src/web/admin-api.js";
+import { initializeWebToken, loadWebAuth } from "../src/web/auth.js";
+
+const roots = new Set<string>();
+const databases: Database.Database[] = [];
+const token = "T".repeat(43);
+const host = "127.0.0.1:32109";
+const origin = `http://${host}`;
+
+afterEach(async () => {
+  for (const database of databases.splice(0)) database.close();
+  for (const root of roots) await rm(root, { recursive: true, force: true });
+  roots.clear();
+});
+
+function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
+  const value = response.headers["set-cookie"];
+  const header = Array.isArray(value) ? value[0] : value;
+  if (!header) throw new Error("Expected a session cookie.");
+  return header.split(";")[0]!;
+}
+
+async function fixture() {
+  const database = new Database(":memory:");
+  databases.push(database);
+  migrateDatabase(database);
+  const repository = new ServerRepository(database);
+  const service = new ServerService(repository, [path.resolve("tests/fixtures")]);
+  const processManager = new ProcessManager(repository);
+  const app = await buildAdminApi({
+    repository,
+    service,
+    processManager,
+    adminToken: token,
+    sessionKey: Buffer.alloc(32, 7),
+    port: 32109,
+    staticDirectory: path.resolve("tests/fixtures/missing-web-dist"),
+    discordStatus: () => ({ configured: false, connected: false, user: null }),
+  });
+  return { app, repository, service };
+}
+
+async function authenticated(app: Awaited<ReturnType<typeof buildAdminApi>>) {
+  const preflight = await app.inject({ method: "GET", url: "/api/auth/csrf", headers: { host } });
+  const csrf = preflight.json<{ csrfToken: string }>().csrfToken;
+  const login = await app.inject({
+    method: "POST",
+    url: "/api/auth/login",
+    headers: { host, origin, cookie: cookie(preflight), "x-csrf-token": csrf },
+    payload: { token },
+  });
+  expect(login.statusCode).toBe(200);
+  return { cookie: cookie(login), csrf: login.json<{ csrfToken: string }>().csrfToken };
+}
+
+describe("local admin authentication and API security", () => {
+  it("stores a salted token hash and verifies credentials without storing the token", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "serverdock-auth-"));
+    roots.add(directory);
+    const generated = await initializeWebToken(directory);
+    expect(generated).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    const record = await readFile(path.join(directory, "web-admin-auth.json"), "utf8");
+    expect(record).not.toContain(generated);
+    const auth = await loadWebAuth(directory);
+    expect(auth.verify(generated!)).toBe(true);
+    expect(auth.verify("wrong-token".padEnd(43, "x"))).toBe(false);
+    expect(await initializeWebToken(directory)).toBeUndefined();
+    const rotated = await initializeWebToken(directory, true);
+    expect(rotated).not.toBe(generated);
+    const rotatedAuth = await loadWebAuth(directory);
+    expect(rotatedAuth.verify(rotated!)).toBe(true);
+    expect(rotatedAuth.verify(generated!)).toBe(false);
+  });
+
+  it("rejects invalid Host, Origin, missing login CSRF and unauthenticated access", async () => {
+    const { app } = await fixture();
+    try {
+      expect(
+        (await app.inject({ method: "GET", url: "/api/servers", headers: { host: "evil.example" } })).statusCode,
+      ).toBe(421);
+      expect(
+        (await app.inject({ method: "GET", url: "/api/servers", headers: { host, origin: "http://evil.example" } }))
+          .statusCode,
+      ).toBe(403);
+      expect((await app.inject({ method: "GET", url: "/api/servers", headers: { host } })).statusCode).toBe(401);
+      const preflight = await app.inject({ method: "GET", url: "/api/auth/csrf", headers: { host } });
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        headers: { host, origin, cookie: cookie(preflight) },
+        payload: { token },
+      });
+      expect(response.statusCode).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("requires a session and CSRF token for writes, then serves the shared database", async () => {
+    const { app, repository } = await fixture();
+    try {
+      const session = await authenticated(app);
+      const headers = { host, origin, cookie: session.cookie, "x-csrf-token": session.csrf };
+      const blocked = await app.inject({
+        method: "POST",
+        url: "/api/settings/roots",
+        headers: { host, origin, cookie: session.cookie },
+        payload: { action: "add", path: path.resolve("tests/fixtures") },
+      });
+      expect(blocked.statusCode).toBe(403);
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/servers",
+        headers,
+        payload: {
+          id: "web-server",
+          name: "Web server",
+          game: "Fixture",
+          adapter: "generic",
+          executablePath: path.resolve("tests/fixtures/exit-check.cmd"),
+          workingDirectory: path.resolve("tests/fixtures"),
+        },
+      });
+      expect(created.statusCode).toBe(201);
+      expect(repository.get("web-server")?.name).toBe("Web server");
+      const listed = await app.inject({
+        method: "GET",
+        url: "/api/servers",
+        headers: { host, cookie: session.cookie },
+      });
+      expect(listed.json<{ servers: { id: string }[] }>().servers.map((server) => server.id)).toEqual(["web-server"]);
+      expect(repository.listAudit().some((entry) => entry.action === "web.server.added")).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("invalidates a captured authenticated cookie when logging out", async () => {
+    const { app } = await fixture();
+    try {
+      const session = await authenticated(app);
+      const headers = { host, origin, cookie: session.cookie, "x-csrf-token": session.csrf };
+      expect(
+        (await app.inject({ method: "GET", url: "/api/servers", headers: { host, cookie: session.cookie } }))
+          .statusCode,
+      ).toBe(200);
+      expect((await app.inject({ method: "POST", url: "/api/auth/logout", headers })).statusCode).toBe(204);
+      expect(
+        (await app.inject({ method: "GET", url: "/api/servers", headers: { host, cookie: session.cookie } }))
+          .statusCode,
+      ).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+});

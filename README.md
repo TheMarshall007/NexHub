@@ -41,6 +41,22 @@ No PowerShell, use `npm.cmd` quando a política bloquear `npm.ps1`. O banco e ba
 
 O bot usa Gateway com a intenção `Guilds`; não precisa de API pública, encaminhamento de portas do roteador nem intenções privilegiadas. Sem token, build e testes continuam funcionando.
 
+## Painel administrativo local
+
+O painel compartilha o banco SQLite e o processo do ServerDock. Por padr?o, ele escuta somente em `127.0.0.1:3210`; n?o exponha essa porta na rede. O acesso exige token local, cookie HTTP-only, verifica??o de origem e prote??o CSRF. O token em texto puro aparece uma ?nica vez durante `setup` ou no primeiro in?cio; salve-o antes de fechar o terminal.
+
+```powershell
+npm.cmd run setup
+npm.cmd run build
+npm.cmd start
+```
+
+Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o ServerDock e rode `npm.cmd run web:token`; isso invalida sess?es existentes. Para desenvolvimento, `npm.cmd run dev` serve a interface em `http://127.0.0.1:5173` e a API em `127.0.0.1:3210`.
+
+O painel permite administrar cadastros, caminhos autorizados, manuten??o, consulta dispon?vel de jogadores, auditoria e estado da integra??o Discord. O in?cio de um servidor exige porta TCP cadastrada e uma verifica??o local de porta livre. Cadastros e configura??es s?o compartilhados com a CLI e o bot. Senhas RCON e valores secretos nunca s?o devolvidos ? interface.
+
+`WEB_ADMIN_ENABLED=false` desativa o painel. `WEB_ADMIN_PORT` muda a porta local (1024?65535; padr?o 3210). Fa?a `npm.cmd run setup` antes de registrar o aplicativo no Agendador do Windows, para criar e guardar o token em um terminal vis?vel.
+
 ## Variáveis de ambiente
 
 | Variável                            | Uso                                                               |

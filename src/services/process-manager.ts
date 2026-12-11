@@ -10,6 +10,7 @@ import { ProjectZomboidAdapter } from "../adapters/project-zomboid-adapter.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { ServerRepository } from "../db/server-repository.js";
 import { resolveAuthorizedPath } from "../security/paths.js";
+import { isLoopbackPortOpen } from "../security/local-port.js";
 import { logger } from "../logging/logger.js";
 
 export class ProcessManager {
@@ -74,6 +75,13 @@ export class ProcessManager {
 
   private async startUnlocked(server: ServerRecord, actorId: string | null): Promise<void> {
     if (!server.enabled) throw new Error("Este servidor está desabilitado.");
+    if (!server.port)
+      throw new Error("Cadastre a porta TCP local do jogo antes de iniciar, para detectar processos existentes.");
+    if (await isLoopbackPortOpen(server.port)) {
+      throw new Error(
+        `A porta local ${server.port} jÃ¡ aceita conexÃµes. O inÃ­cio foi bloqueado para evitar duplicidade.`,
+      );
+    }
     if (server.state !== "OFFLINE" && server.state !== "ERROR") {
       throw new Error(`O estado ${server.state} impede uma nova inicialização até reconciliação local.`);
     }
