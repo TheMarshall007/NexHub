@@ -106,7 +106,7 @@ export class ProcessManager {
         shell: false,
         windowsVerbatimArguments: command.verbatim ?? false,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [server.adapter === "generic" && server.shutdownInput ? "pipe" : "ignore", "pipe", "pipe"],
         env: this.childEnvironment(server),
       });
     } catch (error) {
@@ -180,16 +180,30 @@ export class ProcessManager {
       throw new Error("Este adaptador ainda não tem um método de desligamento seguro configurado.");
     }
     this.setState(server.id, "STOPPING");
-    const completed = await adapter.shutdown(server);
+    let completed = false;
+    try {
+      completed =
+        server.adapter === "generic" && server.shutdownInput
+          ? Boolean(
+              child.stdin &&
+              !child.stdin.destroyed &&
+              (child.stdin.write(`${server.shutdownInput}\n`), child.stdin.end(), true),
+            )
+          : await adapter.shutdown(server);
+    } catch {
+      completed = false;
+    }
     if (!completed) {
       this.setState(server.id, "RUNNING");
       throw new Error("O adaptador não confirmou o desligamento. O processo foi preservado.");
     }
-    const deadline = Date.now() + 30000;
+    const deadline = Date.now() + server.shutdownTimeoutSeconds * 1000;
     while (child.exitCode === null && Date.now() < deadline) await delay(500);
     if (child.exitCode === null) {
       this.setState(server.id, "RUNNING");
-      throw new Error("O comando foi enviado, mas o processo continua ativo após 30 segundos.");
+      throw new Error(
+        `O comando foi enviado, mas o processo continua ativo após ${server.shutdownTimeoutSeconds} segundos.`,
+      );
     }
     this.repository.audit("server.stop.requested", server.id, actorId);
   }

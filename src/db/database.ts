@@ -131,6 +131,31 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(4)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      const columns = new Set(
+        (database.prepare("PRAGMA table_info(servers)").all() as { name: string }[]).map((row) => row.name),
+      );
+      const additions: [string, string][] = [
+        ["shutdown_input", "TEXT"],
+        ["shutdown_timeout_seconds", "INTEGER NOT NULL DEFAULT 30"],
+        ["auto_shutdown_after_minutes", "INTEGER"],
+        ["shutdown_warning_minutes", "INTEGER NOT NULL DEFAULT 5"],
+        ["startup_grace_minutes", "INTEGER NOT NULL DEFAULT 10"],
+      ];
+      for (const [name, definition] of additions)
+        if (!columns.has(name)) database.exec(`ALTER TABLE servers ADD COLUMN ${name} ${definition}`);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (4, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

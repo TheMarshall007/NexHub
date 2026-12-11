@@ -60,6 +60,12 @@ async function main(): Promise<void> {
         const portText = await answer("Porta de disponibilidade TCP (opcional)");
         const rconPortText = adapter === "project-zomboid" ? await answer("Porta RCON local (opcional)") : "";
         const rconPasswordEnv = rconPortText ? await answer("Nome da variável no .env que conterá a senha RCON") : "";
+        const shutdownInput =
+          adapter === "generic" ? await answer("Linha de stdin para encerramento seguro (opcional)") : "";
+        const autoShutdownText =
+          adapter === "project-zomboid" && rconPortText
+            ? await answer("Desligar após quantos minutos sem jogadores (opcional; mínimo 10)")
+            : "";
         const argsText = (await answer("Argumentos para .exe/.jar, como JSON array (padrão [])")) || "[]";
         const args: unknown = JSON.parse(argsText);
         const environmentText =
@@ -76,6 +82,8 @@ async function main(): Promise<void> {
           ...(publicHost ? { publicHost } : {}),
           ...(portText ? { port: Number(portText) } : {}),
           ...(rconPortText ? { rconPort: Number(rconPortText), rconPasswordEnv } : {}),
+          ...(shutdownInput ? { shutdownInput } : {}),
+          ...(autoShutdownText ? { autoShutdownAfterMinutes: Number(autoShutdownText) } : {}),
           args,
           environmentReferences,
         });

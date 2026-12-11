@@ -17,6 +17,7 @@ import type { ProcessManager } from "../services/process-manager.js";
 import { config } from "../config.js";
 import { logger } from "../logging/logger.js";
 import { getHostSnapshot } from "../host/resources.js";
+import { IdleShutdownService } from "../services/idle-shutdown.js";
 
 let lastPanelFingerprint: string | undefined;
 
@@ -41,9 +42,22 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
   if (!config.discordToken || !config.guildId)
     throw new Error("Configure DISCORD_TOKEN e DISCORD_GUILD_ID para iniciar o bot.");
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  const idleShutdown = new IdleShutdownService(repository, processManager, async (message) => {
+    if (!config.statusChannelId) return;
+    const channel = await client.channels.fetch(config.statusChannelId);
+    if (channel?.isTextBased() && "send" in channel)
+      await channel.send({ content: message, allowedMentions: { parse: [] } });
+  });
 
   client.once(Events.ClientReady, (readyClient) => {
     logger.info({ user: readyClient.user.tag }, "ServerDock conectado ao Discord");
+    setInterval(
+      () =>
+        void idleShutdown
+          .tick()
+          .catch((error: unknown) => logger.warn({ err: error }, "Falha na política de inatividade")),
+      60_000,
+    ).unref();
     if (config.statusChannelId) {
       repository.setPanel(config.guildId!, config.statusChannelId, repository.getPanel()?.messageId ?? null);
       void updatePanel(client, repository, processManager);

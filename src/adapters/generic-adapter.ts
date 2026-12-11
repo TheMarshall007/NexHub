@@ -4,8 +4,13 @@ import type { ServerConfig } from "../domain/server.js";
 
 export class GenericGameAdapter implements GameAdapter {
   readonly type = "generic";
-  capabilitiesFor() {
-    return { playerList: false, gracefulShutdown: false, readinessProbe: true, rcon: false } as const;
+  capabilitiesFor(config: ServerConfig) {
+    return {
+      playerList: false,
+      gracefulShutdown: Boolean(config.shutdownInput),
+      readinessProbe: true,
+      rcon: false,
+    } as const;
   }
 
   async checkReadiness(config: ServerConfig) {
@@ -35,6 +40,6 @@ export class GenericGameAdapter implements GameAdapter {
   }
 
   async shutdown(_config: ServerConfig): Promise<boolean> {
-    return false;
+    return Boolean(_config.shutdownInput);
   }
 }

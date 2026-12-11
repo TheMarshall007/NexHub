@@ -19,6 +19,11 @@ type DbRow = {
   rcon_password_env: string | null;
   environment_json: string;
   startup_timeout_seconds: number;
+  shutdown_input: string | null;
+  shutdown_timeout_seconds: number;
+  auto_shutdown_after_minutes: number | null;
+  shutdown_warning_minutes: number;
+  startup_grace_minutes: number;
   enabled: number;
   state: string;
   created_at: string;
@@ -44,6 +49,11 @@ function mapRow(row: DbRow): ServerRecord {
     ...(row.rcon_port === null ? {} : { rconPort: row.rcon_port }),
     ...(row.rcon_password_env === null ? {} : { rconPasswordEnv: row.rcon_password_env }),
     startupTimeoutSeconds: row.startup_timeout_seconds,
+    ...(row.shutdown_input === null ? {} : { shutdownInput: row.shutdown_input }),
+    shutdownTimeoutSeconds: row.shutdown_timeout_seconds,
+    ...(row.auto_shutdown_after_minutes === null ? {} : { autoShutdownAfterMinutes: row.auto_shutdown_after_minutes }),
+    shutdownWarningMinutes: row.shutdown_warning_minutes,
+    startupGraceMinutes: row.startup_grace_minutes,
     enabled: row.enabled === 1,
   });
   return { ...config, state: serverStateSchema.parse(row.state), createdAt: row.created_at, updatedAt: row.updated_at };
@@ -69,9 +79,10 @@ export class ServerRepository {
         `
       INSERT INTO servers (
         id, name, game, adapter, description, executable_path, working_directory,
-        args_json, host, public_host, port, max_players, estimated_ram_mb, rcon_port, rcon_password_env, environment_json, startup_timeout_seconds, enabled, state,
+        args_json, host, public_host, port, max_players, estimated_ram_mb, rcon_port, rcon_password_env, environment_json, startup_timeout_seconds,
+        shutdown_input, shutdown_timeout_seconds, auto_shutdown_after_minutes, shutdown_warning_minutes, startup_grace_minutes, enabled, state,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OFFLINE', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OFFLINE', ?, ?)
     `,
       )
       .run(
@@ -92,6 +103,11 @@ export class ServerRepository {
         server.rconPasswordEnv ?? null,
         JSON.stringify(server.environmentReferences),
         server.startupTimeoutSeconds,
+        server.shutdownInput ?? null,
+        server.shutdownTimeoutSeconds,
+        server.autoShutdownAfterMinutes ?? null,
+        server.shutdownWarningMinutes,
+        server.startupGraceMinutes,
         server.enabled ? 1 : 0,
         now,
         now,

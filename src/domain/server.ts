@@ -23,6 +23,11 @@ export const serverConfigSchema = z
     workingDirectory: z.string().min(1),
     args: z.array(z.string().max(512)).max(64).default([]),
     environmentReferences: z.record(z.string(), z.string()).default({}),
+    shutdownInput: z.string().max(256).optional(),
+    shutdownTimeoutSeconds: z.number().int().min(5).max(300).default(30),
+    autoShutdownAfterMinutes: z.number().int().min(10).max(1440).optional(),
+    shutdownWarningMinutes: z.number().int().min(1).max(30).default(5),
+    startupGraceMinutes: z.number().int().min(1).max(60).default(10),
     host: z.string().default("127.0.0.1"),
     publicHost: z.string().max(255).optional(),
     port: z.number().int().min(1).max(65535).optional(),
@@ -63,6 +68,23 @@ export const serverConfigSchema = z
           message: "Referência de variável de ambiente inválida ou reservada.",
         });
       }
+    }
+    if (server.shutdownInput && /[\0\r\n]/.test(server.shutdownInput)) {
+      context.addIssue({
+        code: "custom",
+        path: ["shutdownInput"],
+        message: "A instrução de encerramento deve ser uma única linha.",
+      });
+    }
+    if (
+      server.autoShutdownAfterMinutes !== undefined &&
+      (server.adapter !== "project-zomboid" || !server.rconPort || !server.rconPasswordEnv)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["autoShutdownAfterMinutes"],
+        message: "Desligamento por inatividade requer RCON configurado e confiável.",
+      });
     }
     const hasRcon = server.rconPort !== undefined || server.rconPasswordEnv !== undefined;
     if (hasRcon && server.adapter !== "project-zomboid") {
