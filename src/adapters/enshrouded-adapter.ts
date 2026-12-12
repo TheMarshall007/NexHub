@@ -1,5 +1,5 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { open, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { GameAdapter } from "./game-adapter.js";
@@ -8,6 +8,82 @@ import { SteamServerQuery } from "./steam-query.js";
 
 const execFile = promisify(execFileCallback);
 const onlineMarkers = ["HostOnline", "Host_Online"];
+const playerLogTailBytes = 2 * 1024 * 1024;
+const nonPlayerLogNames = new Set([
+  "Reserve",
+  "WaitForJoin",
+  "HostOnline",
+  "Host_Online",
+  "Lobby",
+  "LoadingWorld",
+  "Playing",
+  "Login",
+  "Session",
+]);
+
+function isEnshroudedPlayerName(name: string): boolean {
+  return Boolean(name.trim()) && !/^\d+(?:\(\d+\))?$/.test(name) && !nonPlayerLogNames.has(name);
+}
+
+export function parseEnshroudedPlayerNames(log: string): string[] {
+  let roster: string[] = [];
+  let savingRoster: string[] | undefined;
+
+  for (const line of log.split(/\r?\n/)) {
+    if (line.includes("[server] Start Saving")) {
+      savingRoster = [];
+      continue;
+    }
+
+    const savedName = line.match(/Sending Character Savegame '([^']+)'/i)?.[1]?.trim();
+    if (savedName && isEnshroudedPlayerName(savedName)) {
+      if (savingRoster) savingRoster.push(savedName);
+      else if (!roster.includes(savedName)) roster.push(savedName);
+      continue;
+    }
+
+    if (savingRoster && line.includes("[server] Saved")) {
+      roster = [...new Set(savingRoster)];
+      savingRoster = undefined;
+      continue;
+    }
+
+    const joined = line.match(/Player '([^']+)' logged in(?: with Permissions:)?/i)?.[1]?.trim();
+    if (joined && isEnshroudedPlayerName(joined)) {
+      roster = roster.filter((name) => name !== joined);
+      roster.push(joined);
+      continue;
+    }
+
+    const left = line.match(/Remove (?:Entity for )?Player '([^']+)'/i)?.[1]?.trim();
+    if (left) roster = roster.filter((name) => name !== left);
+  }
+
+  return roster;
+}
+
+function mergeEnshroudedPlayerNames(
+  queried: Array<{ name: string; durationSeconds: number }>,
+  loggedNames: string[],
+): string[] {
+  const names = queried.map((player) => {
+    const name = player.name.trim();
+    return isEnshroudedPlayerName(name) ? name : "";
+  });
+  const used = new Set(names.filter(Boolean));
+  const available = loggedNames.filter((name) => !used.has(name));
+  const missingIndexes = names
+    .map((name, index) => (name ? -1 : index))
+    .filter((index) => index >= 0)
+    .sort((a, b) => queried[b]!.durationSeconds - queried[a]!.durationSeconds);
+
+  for (const index of missingIndexes) {
+    const loggedName = available.shift();
+    if (loggedName) names[index] = loggedName;
+  }
+
+  return names.map((name) => name || "Nome não informado pelo servidor");
+}
 
 export function hasEnshroudedOnlineMarker(log: string): boolean {
   return onlineMarkers.some((marker) => log.includes(marker));
@@ -78,7 +154,9 @@ export class EnshroudedAdapter implements GameAdapter {
     if (server.gamePort === undefined) return null;
     try {
       const players = await this.query.players(server.host, server.gamePort);
-      return players.map((player) => player.name.trim() || "Nome não informado pelo servidor");
+      const logPath = await this.latestLog(server, true);
+      const loggedNames = logPath ? await this.readPlayerNames(logPath) : [];
+      return mergeEnshroudedPlayerNames(players, loggedNames);
     } catch {
       return null;
     }
@@ -109,7 +187,7 @@ export class EnshroudedAdapter implements GameAdapter {
     }
   }
 
-  private async latestLog(server: ServerConfig): Promise<string | undefined> {
+  private async latestLog(server: ServerConfig, includeExistingLog = false): Promise<string | undefined> {
     if (!server.logDirectory) return undefined;
     const root = path.resolve(server.workingDirectory, server.logDirectory);
     try {
@@ -122,10 +200,28 @@ export class EnshroudedAdapter implements GameAdapter {
             return { file, mtime: (await stat(file)).mtimeMs };
           }),
       );
-      const sorted = candidates.filter((item) => item.mtime >= (this.startedAt.get(server.id) ?? Date.now()));
+      const sorted = includeExistingLog
+        ? candidates
+        : candidates.filter((item) => item.mtime >= (this.startedAt.get(server.id) ?? Date.now()));
       return sorted.sort((a, b) => b.mtime - a.mtime)[0]?.file;
     } catch {
       return undefined;
+    }
+  }
+
+  private async readPlayerNames(logPath: string): Promise<string[]> {
+    let file;
+    try {
+      file = await open(logPath, "r");
+      const { size } = await file.stat();
+      const length = Math.min(size, playerLogTailBytes);
+      const buffer = Buffer.alloc(length);
+      await file.read(buffer, 0, length, size - length);
+      return parseEnshroudedPlayerNames(buffer.toString("utf8"));
+    } catch {
+      return [];
+    } finally {
+      await file?.close().catch(() => undefined);
     }
   }
 }
