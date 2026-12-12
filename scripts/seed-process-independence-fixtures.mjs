@@ -55,6 +55,10 @@ for (const record of expected) {
   if (!current) repository.add(record);
   else if (current.executablePath !== record.executablePath || current.adapter !== record.adapter) {
     throw new Error(`Fixture ${record.id} já existe com configuração diferente; nenhum registro foi alterado.`);
+  } else if (JSON.stringify(current.args) !== JSON.stringify(record.args)) {
+    if (current.state !== "OFFLINE" || repository.getManagedProcess(record.id))
+      throw new Error(`Fixture ${record.id} está ativo ou vinculado; nenhum registro foi alterado.`);
+    repository.update({ ...current, ...record });
   }
   const actual = repository.get(record.id);
   if (!actual?.enabled) throw new Error(`Fixture ${record.id} está desabilitado; nenhum registro foi alterado.`);

@@ -23,7 +23,7 @@ public static class ServerDockConsoleSignal {
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GenerateConsoleCtrlEvent(uint type, uint group);
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool FreeConsole();
 }
-'@; if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw 'AttachConsole failed' }; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(0,0)) { throw 'GenerateConsoleCtrlEvent failed' } } finally { [void][ServerDockConsoleSignal]::FreeConsole() }`;
+'@; [void][ServerDockConsoleSignal]::FreeConsole(); if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw 'AttachConsole failed' }; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(1,0)) { throw 'GenerateConsoleCtrlEvent failed' } } finally { [void][ServerDockConsoleSignal]::FreeConsole() }`;
 }
 
 export class EnshroudedAdapter implements GameAdapter {
@@ -95,7 +95,7 @@ export class EnshroudedAdapter implements GameAdapter {
 
   async shutdown(_server: ServerConfig, pid?: number): Promise<boolean> {
     if (process.platform !== "win32" || !pid || !Number.isInteger(pid)) return false;
-    // CTRL_C_EVENT is delivered only to this server's private console. Node's SIGINT on
+    // CTRL_BREAK_EVENT targets the server's attached console group. Node's SIGINT on
     // Windows maps to abrupt termination, so it is intentionally not used.
     try {
       await execFile(

@@ -1,15 +1,28 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 
 var mode = Environment.GetEnvironmentVariable("NX_FIXTURE_MODE") ??
     (Path.GetFileName(Environment.ProcessPath ?? "pz-fixture").StartsWith("enshrouded", StringComparison.OrdinalIgnoreCase)
         ? "ensh"
         : "pz");
+if (mode == "ensh")
+{
+    NativeConsole.AllocConsole();
+    NativeConsole.ShowWindow(NativeConsole.GetConsoleWindow(), 0);
+}
 var root = Environment.GetEnvironmentVariable("NX_FIXTURE_ROOT") ?? Path.Combine(AppContext.BaseDirectory, "data", mode);
 Directory.CreateDirectory(root);
 using var stopping = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; Save(); stopping.Cancel(); };
+Console.CancelKeyPress += (_, e) =>
+{
+    e.Cancel = true;
+    File.AppendAllText(Path.Combine(root, "signal.log"), "Console.CancelKeyPress\n");
+    try { Save(); }
+    catch (Exception error) { File.AppendAllText(Path.Combine(root, "signal.log"), error + "\n"); }
+    stopping.Cancel();
+};
 void Save() => File.WriteAllText(Path.Combine(root, mode + ".save-marker"), DateTimeOffset.UtcNow.ToString("O"));
 
 if (mode == "pz") await RunPz(); else await RunEnsh();
@@ -98,4 +111,11 @@ async Task RunEnsh()
         await udp.SendAsync(response, datagram.RemoteEndPoint);
     }
     Save();
+}
+
+static class NativeConsole
+{
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AllocConsole();
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool ShowWindow(IntPtr window, int command);
 }

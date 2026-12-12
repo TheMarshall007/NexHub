@@ -196,6 +196,15 @@ No PowerShell, a partir desta worktree:
 .\scripts\start-process-independence-fixtures.ps1
 ```
 
-No primeiro uso, copie o token local que o setup mostrar. Entre no painel, inicie os dois cadastros e confirme o estado `ONLINE`. Pressione Ctrl+C no terminal para encerrar somente o NexHost. Abra o mesmo script novamente; use o mesmo token, verifique que ambos os processos foram reassociados e então desligue cada um pelo painel. O fixture PZ salva e responde `quit` via RCON. O fixture Enshrouded salva e encerra ao receber o sinal de console Windows. Confira os marcadores `.test-process-cycle-data/saves/pz/pz.save-marker` e `.test-process-cycle-data/saves/enshrouded/ensh.save-marker`.
+No primeiro uso, copie o token local que o setup mostrar. O script executa um smoke test breve e encerra os dois fixtures com os mesmos métodos graciosos antes de abrir o painel. Entre no painel, inicie os dois cadastros e confirme o estado `ONLINE`. Pressione Ctrl+C no terminal para encerrar somente o NexHost. Abra o mesmo script novamente; use o mesmo token, verifique que ambos os processos foram reassociados e então desligue cada um pelo painel. O fixture PZ salva e responde `quit` via RCON. O fixture Enshrouded salva e encerra ao receber o sinal de console Windows. Confira os marcadores `.test-process-cycle-data/saves/pz/pz.save-marker` e `.test-process-cycle-data/saves/enshrouded/ensh.save-marker`.
 
-Os executáveis gerados ficam em `.test-fixtures/process-cycle`, a RAM estimada é 128 MB por cadastro, e as portas de teste são UDP 41991, UDP 41992 e TCP RCON 41993, todas vinculadas a loopback. Não copie executáveis ou banco para a instalação principal, nem altere os cadastros do banco normal. O teste exige .NET 9 instalado e que o Windows permita executar os binários gerados; o roteiro não contorna políticas de controle de aplicativos. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.
+Os lançadores em `.test-fixtures/process-cycle` são apphosts gerados do assembly fixture desta worktree, com nomes compatíveis com cada adaptador. A RAM estimada é 128 MB por cadastro; as portas de teste são UDP 41991, UDP 41992 e TCP RCON 41993, todas vinculadas a loopback. Não copie os lançadores ou o banco para a instalação principal, nem altere os cadastros do banco normal. O teste exige .NET 9 instalado e que a política do Windows permita executar os apphosts gerados; o roteiro não contorna políticas de controle de aplicativos. Nesta máquina, o Controle de Aplicativos bloqueou os apphosts gerados. Para validar só os protocolos e o desligamento dos fixtures via host .NET instalado, rode:
+
+```powershell
+$env:NX_FIXTURE_USE_DOTNET = '1'
+$env:DOTNET_HOST_PATH = (Get-Command dotnet.exe).Source
+node scripts/verify-process-independence-fixtures.mjs
+Remove-Item Env:NX_FIXTURE_USE_DOTNET, Env:DOTNET_HOST_PATH
+```
+
+Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.

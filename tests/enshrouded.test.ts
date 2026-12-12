@@ -98,8 +98,9 @@ describe("Enshrouded startup and shutdown signals", () => {
 
   it("builds a native console signal without writing Ctrl+C to stdin", () => {
     const script = windowsConsoleSignalScript(1234);
+    expect(script).toContain("FreeConsole()");
     expect(script).toContain("AttachConsole(1234)");
-    expect(script).toContain("GenerateConsoleCtrlEvent(0,0)");
+    expect(script).toContain("GenerateConsoleCtrlEvent(1,0)");
     expect(script).not.toContain("stdin");
     expect(() => windowsConsoleSignalScript(0)).toThrow();
   });
