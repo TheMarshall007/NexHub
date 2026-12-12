@@ -5,9 +5,9 @@ coverage/
 .env
 .env.*
 !.env.example
-data/*.sqlite
-data/*.sqlite-*
-data/backups/
+data/
+.serena/
+.worktrees/
 logs/
 *.log
 .DS_Store
