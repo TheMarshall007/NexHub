@@ -221,7 +221,8 @@ export class ProcessManager {
       this.sessions.delete(server.id);
       this.processes.delete(server.id);
       this.reconciliationBlockers.delete(server.id);
-      if (server.state === "UNKNOWN") this.setState(server.id, "OFFLINE");
+      if (["UNKNOWN", "RUNNING", "ONLINE", "STARTING", "STOPPING", "RESTARTING"].includes(server.state))
+        this.setState(server.id, "OFFLINE");
     }
   }
 

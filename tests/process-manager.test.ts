@@ -208,6 +208,29 @@ describe("managed process launch", () => {
     expect(repository.get("unknown-server")?.state).toBe("OFFLINE");
   }, 10000);
 
+  it("clears a stale RUNNING state after confirming no matching process exists", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "stale-running-fixture",
+      name: "Stale running fixture",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: path.join(fixtureRoot, "exit-check.cmd"),
+      workingDirectory: fixtureRoot,
+      estimatedRamMb: 128,
+    });
+    repository.setState("stale-running-fixture", "RUNNING");
+    const manager = new ProcessManager(repository, { processInspector: async () => [] });
+
+    await manager.reconcilePersistedProcesses();
+
+    expect(repository.get("stale-running-fixture")?.state).toBe("OFFLINE");
+    expect(manager.isManaged("stale-running-fixture")).toBe(false);
+  });
+
   it("uses UDP occupancy only as a conflict and shows the reason", async () => {
     const database = new Database(":memory:");
     databases.push(database);
