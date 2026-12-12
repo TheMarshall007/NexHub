@@ -9,21 +9,31 @@ New-Item -ItemType Directory -Force -Path $fixtureOutput, $dataPath | Out-Null
 
 npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw 'Build do NexHost falhou.' }
-dotnet build $fixtureSource -c Release -o $fixtureOutput
-if ($LASTEXITCODE -ne 0) { throw 'Build dos servidores fixture falhou.' }
 $fixtureAppHost = Join-Path $fixtureOutput 'FixtureDedicatedServer.exe'
-foreach ($fixtureName in @('pz-fixture-server.exe', 'enshrouded_server.exe')) {
+$fixtureNames = @('pz-fixture-server.exe', 'enshrouded_server.exe')
+$runningFixtures = @()
+foreach ($fixtureName in $fixtureNames) {
     $fixtureExecutable = Join-Path $fixtureOutput $fixtureName
     $fixtureProcessName = [IO.Path]::GetFileNameWithoutExtension($fixtureName)
     $fixtureExecutableFullPath = [IO.Path]::GetFullPath($fixtureExecutable)
-    $runningFixtures = @(Get-Process -Name $fixtureProcessName -ErrorAction SilentlyContinue | Where-Object {
+    $runningFixtures += @(Get-Process -Name $fixtureProcessName -ErrorAction SilentlyContinue | Where-Object {
         $_.Path -and [string]::Equals([IO.Path]::GetFullPath($_.Path), $fixtureExecutableFullPath, [StringComparison]::OrdinalIgnoreCase)
     })
-    if ($runningFixtures.Count -gt 0) {
-        Write-Host "Preservando $fixtureName em uso pelo PID $($runningFixtures.Id -join ', '); nenhuma substituição será feita."
-        continue
+}
+
+if ($runningFixtures.Count -gt 0) {
+    Write-Host "Fixtures ativos (PID $($runningFixtures.Id -join ', ')); preservando os executáveis e a DLL carregada, sem recompilar."
+    foreach ($fixtureName in $fixtureNames) {
+        if (-not (Test-Path -LiteralPath (Join-Path $fixtureOutput $fixtureName))) {
+            throw "O fixture $fixtureName está ativo, mas o executável necessário não existe. Nenhum processo foi alterado."
+        }
     }
-    Copy-Item -LiteralPath $fixtureAppHost -Destination $fixtureExecutable -Force
+} else {
+    dotnet build $fixtureSource -c Release -o $fixtureOutput
+    if ($LASTEXITCODE -ne 0) { throw 'Build dos servidores fixture falhou.' }
+    foreach ($fixtureName in $fixtureNames) {
+        Copy-Item -LiteralPath $fixtureAppHost -Destination (Join-Path $fixtureOutput $fixtureName) -Force
+    }
 }
 
 $env:DATA_DIR = $dataPath
