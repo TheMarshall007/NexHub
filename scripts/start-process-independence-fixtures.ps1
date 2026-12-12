@@ -11,8 +11,20 @@ npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw 'Build do NexHost falhou.' }
 dotnet build $fixtureSource -c Release -o $fixtureOutput
 if ($LASTEXITCODE -ne 0) { throw 'Build dos servidores fixture falhou.' }
-Copy-Item -LiteralPath (Join-Path $fixtureOutput 'FixtureDedicatedServer.exe') -Destination (Join-Path $fixtureOutput 'pz-fixture-server.exe') -Force
-Copy-Item -LiteralPath (Join-Path $fixtureOutput 'FixtureDedicatedServer.exe') -Destination (Join-Path $fixtureOutput 'enshrouded_server.exe') -Force
+$fixtureAppHost = Join-Path $fixtureOutput 'FixtureDedicatedServer.exe'
+foreach ($fixtureName in @('pz-fixture-server.exe', 'enshrouded_server.exe')) {
+    $fixtureExecutable = Join-Path $fixtureOutput $fixtureName
+    $fixtureProcessName = [IO.Path]::GetFileNameWithoutExtension($fixtureName)
+    $fixtureExecutableFullPath = [IO.Path]::GetFullPath($fixtureExecutable)
+    $runningFixtures = @(Get-Process -Name $fixtureProcessName -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and [string]::Equals([IO.Path]::GetFullPath($_.Path), $fixtureExecutableFullPath, [StringComparison]::OrdinalIgnoreCase)
+    })
+    if ($runningFixtures.Count -gt 0) {
+        Write-Host "Preservando $fixtureName em uso pelo PID $($runningFixtures.Id -join ', '); nenhuma substituição será feita."
+        continue
+    }
+    Copy-Item -LiteralPath $fixtureAppHost -Destination $fixtureExecutable -Force
+}
 
 $env:DATA_DIR = $dataPath
 $env:ALLOWED_SERVER_ROOTS = "$fixtureOutput;$dataPath"
