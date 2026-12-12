@@ -1,3 +1,5 @@
+param([switch]$ConfirmedFromTray)
+
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
@@ -7,6 +9,7 @@ if (-not (Test-Path -LiteralPath $PidPath)) {
 }
 
 $Lock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
+if (-not $Lock.startedAt) { throw 'O registro PID não tem horário de início; não encerrei o processo por segurança.' }
 $ProcessId = [int]$Lock.pid
 $Process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
 if (-not $Process) {
@@ -22,8 +25,15 @@ if (-not [string]::Equals($ImagePath, $NodePath, [System.StringComparison]::Ordi
     throw "O PID $ProcessId pertence a outro executável. Não encerrei o processo."
 }
 
-$Answer = Read-Host "Isso encerra somente o bot Node.js (PID $ProcessId); servidores de jogos ficam ativos. Digite STOP para continuar"
-if ($Answer -cne 'STOP') { Write-Output 'Cancelado.'; exit 0 }
+$StartedAt = [DateTimeOffset]::Parse([string]$Lock.startedAt).UtcDateTime
+if ([Math]::Abs(($Process.StartTime.ToUniversalTime() - $StartedAt).TotalSeconds) -gt 30) {
+    throw "O PID $ProcessId não corresponde ao horário de início salvo. Não encerrei o processo."
+}
+
+if (-not $ConfirmedFromTray) {
+    $Answer = Read-Host "Isso encerra somente o bot Node.js (PID $ProcessId); servidores de jogos ficam ativos. Digite STOP para continuar"
+    if ($Answer -cne 'STOP') { Write-Output 'Cancelado.'; exit 0 }
+}
 Stop-Process -Id $ProcessId -Confirm:$false
 Wait-Process -Id $ProcessId -Timeout 15 -ErrorAction SilentlyContinue
 Write-Output 'Solicitação de encerramento do bot enviada. Servidores de jogos não foram encerrados.'
