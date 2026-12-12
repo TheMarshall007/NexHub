@@ -1,0 +1,10 @@
+@echo off
+setlocal
+set "PROJECT_ROOT=%~dp0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_ROOT%scripts\open-nexhost.ps1"
+if errorlevel 1 (
+  echo.
+  echo O NexHost nao foi aberto. Leia a mensagem acima para corrigir o problema.
+  pause
+)
+endlocal
