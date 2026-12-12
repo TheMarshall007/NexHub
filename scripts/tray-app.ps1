@@ -50,9 +50,9 @@ function Start-NexHostAction {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $script:ActionOutputLog = Join-Path $logDir "tray-$stamp.stdout.log"
     $script:ActionErrorLog = Join-Path $logDir "tray-$stamp.stderr.log"
-    $scriptFile = Join-Path $script:ProjectRoot "scripts\$ScriptName"
-    $args = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $scriptFile
-    if ($ConfirmedStop) { $args += ' -ConfirmedFromTray' }
+    $actionScript = Join-Path $script:ProjectRoot 'scripts\tray-action.ps1'
+    $args = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action "{1}"' -f $actionScript, $ScriptName
+    if ($ConfirmedStop) { $args += ' -ConfirmedStop' }
     $script:StatusItem.Text = "NexHost: $Name..."
     $script:Icon.Text = "NexHost: $Name"
     $script:ActionProcess = Start-Process -FilePath $script:PowerShellPath -ArgumentList $args -WorkingDirectory $script:ProjectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:ActionOutputLog -RedirectStandardError $script:ActionErrorLog
