@@ -260,4 +260,74 @@ describe("managed process launch", () => {
     expect(assessment.resources.requestedRamMb).toBe(262144);
     expect(assessment.resources.remainingAfterStartMb).toBeLessThan(assessment.resources.minimumFreeMemoryMb);
   });
+
+  it("keeps Project Zomboid and Enshrouded process checks isolated per server", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "pz-fixture",
+      name: "Project Zomboid fixture",
+      game: "Project Zomboid",
+      adapter: "project-zomboid",
+      executablePath: "C:\\Fixtures\\zomboid\\StartServer.bat",
+      workingDirectory: "C:\\Fixtures\\zomboid",
+      gamePort: 16261,
+      gameProtocol: "udp",
+      estimatedRamMb: 128,
+    });
+    repository.add({
+      id: "ensh-fixture",
+      name: "Enshrouded fixture",
+      game: "Enshrouded",
+      adapter: "enshrouded",
+      executablePath: "C:\\Fixtures\\enshrouded\\enshrouded_server.exe",
+      workingDirectory: "C:\\Fixtures\\enshrouded",
+      gamePort: 15637,
+      gameProtocol: "udp",
+      estimatedRamMb: 128,
+    });
+    const pz = repository.get("pz-fixture")!;
+    const ensh = repository.get("ensh-fixture")!;
+    const pzProcess = {
+      pid: 9001,
+      executablePath: "C:\\Windows\\System32\\cmd.exe",
+      commandLine: "",
+      workingDirectory: null,
+    };
+    const enshProcess = {
+      pid: 9002,
+      executablePath: ensh.executablePath,
+      commandLine: `"${ensh.executablePath}"`,
+      workingDirectory: ensh.workingDirectory,
+    };
+    const options = { portProbe: async () => ({ available: true }) };
+    const noProcesses = new ProcessManager(repository, {
+      ...options,
+      processInspector: async () => [],
+    });
+    const bothIdle = await noProcesses.getStartAssessments([pz, ensh]);
+    expect(bothIdle.get(pz.id)?.blockers).toEqual([]);
+    expect(bothIdle.get(ensh.id)?.blockers).toEqual([]);
+    const withPzRunning = new ProcessManager(repository, {
+      ...options,
+      processInspector: async () => [pzProcess],
+    });
+    const enshWhilePzRuns = (await withPzRunning.getStartAssessments([ensh])).get(ensh.id)!;
+    expect(enshWhilePzRuns.blockers.join(" ")).not.toContain("pode corresponder");
+    expect(enshWhilePzRuns.blockers.join(" ")).not.toContain("servidor cadastrado");
+    const pzOwnAssessment = (await withPzRunning.getStartAssessments([pz])).get(pz.id)!;
+    expect(pzOwnAssessment.blockers.join(" ")).toContain("pode corresponder");
+
+    const withEnshRunning = new ProcessManager(repository, {
+      ...options,
+      processInspector: async () => [enshProcess],
+    });
+    const pzWhileEnshRuns = (await withEnshRunning.getStartAssessments([pz])).get(pz.id)!;
+    expect(pzWhileEnshRuns.blockers.join(" ")).not.toContain("processo 9002");
+    expect(pzWhileEnshRuns.blockers.join(" ")).not.toContain("servidor cadastrado");
+    const enshOwnAssessment = (await withEnshRunning.getStartAssessments([ensh])).get(ensh.id)!;
+    expect(enshOwnAssessment.blockers.join(" ")).toContain("processo 9002 corresponde");
+  });
 });

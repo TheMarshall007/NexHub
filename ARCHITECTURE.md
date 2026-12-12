@@ -19,3 +19,7 @@ Processos iniciados pelo ServerDock s?o reassociados somente quando PID, comando
 O adaptador `enshrouded` usa o `queryPort` UDP para Steam Server Query e a API reutiliz?vel `SteamServerQuery` para A2S_INFO/A2S_PLAYER, incluindo o desafio A2S. A inicializa??o ? reconhecida pelo A2S_INFO ou pelos marcadores `HostOnline`/`Host_Online` em logs recentes. A2S_INFO oferece contagem; resposta inv?lida/timeout n?o ? interpretada como servidor vazio.
 
 O processo dedicado ? lan?ado com console pr?prio no Windows. O encerramento usa sinal nativo de console ap?s AttachConsole, espera a sa?da e deixa o processo ativo se n?o houver confirma??o. Nenhum comando de senha/grupo de usu?rio ? importado; o importador s? seleciona os cinco campos documentados e descarta o restante.
+
+## Identificacao isolada por cadastro
+
+Os bloqueios de processos sao avaliados em relacao ao cadastro solicitado. Um processo identificado como Enshrouded nao bloqueia o Project Zomboid se os executaveis configurados forem distintos, e vice-versa; processos compativeis com mais de um cadastro continuam ambiguos e bloqueiam a inicializacao. Para lancadores `.bat` cuja linha de comando esteja inacessivel, o processo continua sendo um possivel candidato do Project Zomboid e nao e descartado por suposicao.

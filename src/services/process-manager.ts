@@ -267,21 +267,15 @@ export class ProcessManager {
         if (reconciliationBlocker) blockers.push(reconciliationBlocker);
 
         if (processes) {
-          for (const candidate of configured) {
-            for (const match of findConfiguredProcesses(candidate, processes)) {
-              blockers.push(
-                candidate.id === server.id
-                  ? `O processo ${match.pid} corresponde a esta configuração; a instância já pode estar em execução.`
-                  : `O processo ${match.pid} corresponde ao servidor cadastrado "${candidate.name}".`,
-              );
-            }
-            for (const candidateProcess of processes.filter((processInfo) =>
-              couldBeConfiguredProcessWithoutCommandLine(candidate, processInfo),
-            )) {
-              blockers.push(
-                `O processo ${candidateProcess.pid} pode corresponder a "${candidate.name}", mas a linha de comando não está acessível; não é seguro confirmar que pode iniciar.`,
-              );
-            }
+          for (const match of findConfiguredProcesses(server, processes)) {
+            blockers.push(`O processo ${match.pid} corresponde a esta configuração; a instância já pode estar em execução.`);
+          }
+          for (const candidateProcess of processes.filter((processInfo) =>
+            couldBeConfiguredProcessWithoutCommandLine(server, processInfo),
+          )) {
+            blockers.push(
+              `O processo ${candidateProcess.pid} pode corresponder a "${server.name}", mas a linha de comando não está acessível; não é seguro confirmar que pode iniciar.`,
+            );
           }
         }
 
@@ -582,7 +576,7 @@ export class ProcessManager {
               !child.stdin.destroyed &&
               (child.stdin.write(`${server.shutdownInput}\n`), child.stdin.end(), true),
             )
-          : await adapter.shutdown(server, child.pid);
+          : await adapter.shutdown(server, child?.pid);
     } catch {
       completed = false;
     }
