@@ -99,7 +99,7 @@ public static class ServerDockConsoleSignal {
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GenerateConsoleCtrlEvent(uint type, uint group);
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool FreeConsole();
 }
-'@; [void][ServerDockConsoleSignal]::FreeConsole(); if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw 'AttachConsole failed' }; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(1,0)) { throw 'GenerateConsoleCtrlEvent failed' } } finally { [void][ServerDockConsoleSignal]::FreeConsole() }`;
+'@; [void][ServerDockConsoleSignal]::FreeConsole(); if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw ('AttachConsole failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(1,${pid})) { throw ('GenerateConsoleCtrlEvent failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) } } finally { [void][ServerDockConsoleSignal]::FreeConsole() }`;
 }
 
 export class EnshroudedAdapter implements GameAdapter {
@@ -173,8 +173,8 @@ export class EnshroudedAdapter implements GameAdapter {
 
   async shutdown(_server: ServerConfig, pid?: number): Promise<boolean> {
     if (process.platform !== "win32" || !pid || !Number.isInteger(pid)) return false;
-    // CTRL_BREAK_EVENT targets the server's attached console group. Node's SIGINT on
-    // Windows maps to abrupt termination, so it is intentionally not used.
+    // Enshrouded handles a native CTRL_BREAK_EVENT as a graceful shutdown. Its
+    // detached Node child is a Windows process group whose id matches its PID.
     try {
       await execFile(
         "powershell.exe",
@@ -182,8 +182,18 @@ export class EnshroudedAdapter implements GameAdapter {
         { timeout: 5000, windowsHide: true },
       );
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      const details =
+        error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string"
+          ? error.stderr.trim()
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      throw new Error(
+        details
+          ? `Falha ao enviar CTRL_BREAK ao processo ${pid}: ${details}`
+          : `Falha ao enviar CTRL_BREAK ao processo ${pid}.`,
+      );
     }
   }
 

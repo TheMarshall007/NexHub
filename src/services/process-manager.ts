@@ -575,6 +575,7 @@ export class ProcessManager {
       );
     this.setState(server.id, "STOPPING");
     let completed = false;
+    let shutdownError: string | undefined;
     try {
       completed =
         server.adapter === "generic" && server.shutdownInput
@@ -584,12 +585,17 @@ export class ProcessManager {
               (child.stdin.write(`${server.shutdownInput}\n`), child.stdin.end(), true),
             )
           : await adapter.shutdown(server, child?.pid ?? managed.pid);
-    } catch {
+    } catch (error) {
       completed = false;
+      shutdownError = error instanceof Error ? error.message : String(error);
     }
     if (!completed) {
       this.setState(server.id, "RUNNING");
-      throw new Error("O adaptador não confirmou o desligamento. O processo foi preservado.");
+      throw new Error(
+        shutdownError
+          ? `O adaptador não confirmou o desligamento. O processo foi preservado. ${shutdownError}`
+          : "O adaptador não confirmou o desligamento. O processo foi preservado.",
+      );
     }
 
     const deadline = Date.now() + server.shutdownTimeoutSeconds * 1000;
