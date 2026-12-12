@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$mutex = New-Object System.Threading.Mutex($false, 'Local\NexHostTray')
+$mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, 'Local\NexHostTray'
 if (-not $mutex.WaitOne(0, $false)) { exit 0 }
 
 $script:ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
