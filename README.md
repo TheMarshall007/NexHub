@@ -178,7 +178,7 @@ scripts/          controle do bot e integração opcional com Agendador
 
 ## Roadmap
 
-Consulte [ROADMAP.md](ROADMAP.md). Nome sugerido do repositório remoto: `nexhost`. Descrição curta: `Local-first dedicated game server manager with Discord control.` O remoto será criado pelo usuário; não há `origin` de código configurado.
+Consulte [ROADMAP.md](ROADMAP.md). Repositório remoto: [NexHub](https://github.com/TheMarshall007/NexHub). Descrição: `Local-first dedicated game server manager with Discord control.`
 
 # Enshrouded Dedicated Server
 

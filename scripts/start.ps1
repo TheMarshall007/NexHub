@@ -3,7 +3,7 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $EntryPoint = Join-Path $ProjectRoot 'dist\index.js'
 
 if (-not (Test-Path -LiteralPath $EntryPoint -PathType Leaf)) {
-    throw 'Build ausente. Execute npm.cmd run build antes de iniciar o ServerDock.'
+    throw 'Build ausente. Execute npm.cmd run build antes de iniciar o NexHost.'
 }
 
 $NodePath = (Get-Command node.exe -ErrorAction Stop).Source
