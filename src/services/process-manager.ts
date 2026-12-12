@@ -194,7 +194,7 @@ export class ProcessManager {
         const readiness = adapter?.capabilitiesFor(server).readinessProbe
           ? await adapter.checkReadiness(server)
           : { ready: false as const };
-        this.setState(server.id, readiness.ready ? "ONLINE" : "RUNNING");
+        this.setState(server.id, readiness.ready ? "ONLINE" : "RUNNING", true);
         this.repository.audit("server.process.reattached", server.id, null, { pid: adoptable.pid });
         continue;
       }
@@ -269,7 +269,9 @@ export class ProcessManager {
 
         if (processes) {
           for (const match of findConfiguredProcesses(server, processes)) {
-            blockers.push(`O processo ${match.pid} corresponde a esta configuração; a instância já pode estar em execução.`);
+            blockers.push(
+              `O processo ${match.pid} corresponde a esta configuração; a instância já pode estar em execução.`,
+            );
           }
           for (const candidateProcess of processes.filter((processInfo) =>
             couldBeConfiguredProcessWithoutCommandLine(server, processInfo),
@@ -638,9 +640,11 @@ export class ProcessManager {
     throw new Error(`Extensão não permitida: ${extension}`);
   }
 
-  private setState(id: string, next: ServerState): void {
+  private setState(id: string, next: ServerState, reconciledProcess = false): void {
     const current = this.repository.get(id)?.state;
-    if (current && current !== next) assertTransition(current, next);
+    const adoptingVerifiedProcess =
+      reconciledProcess && current === "OFFLINE" && (next === "RUNNING" || next === "ONLINE");
+    if (current && current !== next && !adoptingVerifiedProcess) assertTransition(current, next);
     this.repository.setState(id, next);
   }
 
