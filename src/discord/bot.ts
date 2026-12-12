@@ -157,16 +157,11 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
         return;
       }
       if (interaction.commandName === "players") {
-        const players = await processManager.getPlayers(server);
-        const content =
-          players === null
-            ? "Este adaptador não conseguiu consultar jogadores; nenhum desligamento automático considera esse dado como zero."
-            : players.length
-              ? `Jogadores conectados (${players.length}):\n${players.map((name) => `• ${name}`).join("\n")}`
-              : "Nenhum jogador conectado.";
-        await interaction.reply({
-          content: content.slice(0, 1900),
-          flags: MessageFlags.Ephemeral,
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const supported = processManager.supportsPlayerList(server);
+        const players = supported ? await processManager.getPlayers(server) : null;
+        await interaction.editReply({
+          content: formatPlayerList(players, supported),
           allowedMentions: { parse: [] },
         });
         return;
@@ -259,7 +254,13 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
               : "Não configurada",
             inline: true,
           },
-          { name: "Jogadores", value: "Não suportado por este adaptador", inline: true },
+          {
+            name: "Jogadores",
+            value: processManager.supportsPlayerList(server)
+              ? "Use o botão Jogadores abaixo ou /players para consultar nomes."
+              : "Consulta de nomes não suportada por este adaptador.",
+            inline: true,
+          },
         );
       const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
@@ -276,6 +277,11 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
           .setLabel("Reiniciar")
           .setStyle(ButtonStyle.Primary)
           .setDisabled(!processManager.supportsShutdown(server) || !processManager.isManaged(server.id)),
+        new ButtonBuilder()
+          .setCustomId(`sd:action:players:${server.id}`)
+          .setLabel("Jogadores")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(!processManager.supportsPlayerList(server)),
       );
       await interaction.reply({ embeds: [embed], components: [actions], flags: MessageFlags.Ephemeral });
       return;
@@ -290,6 +296,16 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
     const server = id ? repository.get(id) : undefined;
     if (!server) {
       await interaction.reply({ content: "Servidor não encontrado.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (action === "players") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const supported = processManager.supportsPlayerList(server);
+      const players = supported ? await processManager.getPlayers(server) : null;
+      await interaction.editReply({
+        content: formatPlayerList(players, supported),
+        allowedMentions: { parse: [] },
+      });
       return;
     }
     if (action === "start") {
@@ -337,6 +353,26 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
   return client;
 }
 
+function formatPlayerList(players: string[] | null, supported: boolean): string {
+  if (!supported) return "Este servidor não oferece consulta de nomes de jogadores.";
+  if (players === null) return "Não foi possível consultar os jogadores. A falha não significa zero jogadores.";
+  if (players.length === 0) return "0 jogadores conectados.";
+
+  const heading = `Jogadores conectados (${players.length}):`;
+  const lines: string[] = [];
+  let used = heading.length + 1;
+  for (const name of players) {
+    const line = `• ${name.replace(/[\r\n]/g, " ").trim()}`;
+    if (used + line.length + 1 > 1800) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  if (lines.length < players.length) {
+    lines.push(`… e mais ${players.length - lines.length} jogador(es) não exibidos pelo limite do Discord.`);
+  }
+  return [heading, ...lines].join("\n");
+}
+
 async function updatePanel(
   client: Client,
   repository: ServerRepository,
@@ -363,9 +399,12 @@ async function updatePanel(
         ].join("\n"),
       );
     for (const server of servers) {
+      const playerQuery = processManager.supportsPlayerList(server)
+        ? "Lista disponível em /players e no menu do servidor."
+        : "Consulta de nomes não suportada ou não configurada.";
       embed.addFields({
         name: `${server.name} · ${server.state}`,
-        value: `${server.game}${server.gamePort ? ` · ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : ""}\n${server.adapter === "enshrouded" ? "UDP · Steam A2S_INFO/A2S_PLAYER · desligamento seguro Windows" : "Jogadores: não suportado"} · reserva estimada na inicialização: ${server.estimatedRamMb} MB`,
+        value: `${server.game}${server.gamePort ? ` · ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : ""}\n${playerQuery} · reserva estimada na inicialização: ${server.estimatedRamMb} MB`,
         inline: true,
       });
     }

@@ -280,8 +280,9 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     const id = (request.params as { id: string }).id;
     const server = options.repository.get(id);
     if (!server) return invalid(reply, "Server not found.", 404);
-    const players = await options.processManager.getPlayers(server);
-    return { players, supported: options.processManager.supportsShutdown(server) };
+    const supported = options.processManager.supportsPlayerList(server);
+    const players = supported ? await options.processManager.getPlayers(server) : null;
+    return { players, supported };
   });
 
   for (const action of ["start", "stop", "restart"] as const) {

@@ -123,6 +123,10 @@ Para habilitar RCON mais tarde, cada instância precisa de senha forte e exclusi
 
 As operações RCON implementadas usam `players`, `save` e `quit`. A lista só é considerada válida quando a resposta contém contagem reconhecível. Foram verificados em fixture local, não contra o servidor instalado. Consulte a ajuda do servidor após autorizar a configuração e antes de usar com o mundo real.
 
+## Consulta de jogadores
+
+Na web, use o botão de jogadores no cartão do servidor para consultar quantidade e nomes. No Discord, use `/players` ou selecione o servidor no painel persistente e escolha **Jogadores**. O Project Zomboid exige RCON autenticado configurado; Enshrouded consulta Steam A2S_PLAYER na porta UDP de jogo. Adaptadores sem suporte, falhas de consulta e lista vazia são apresentados separadamente; uma falha nunca aparece como zero jogadores. A consulta é sob demanda.
+
 ## Comandos Discord disponíveis
 
 - `/servers`, `/status`, `/players`, `/connect`, `/uptime`, `/host`

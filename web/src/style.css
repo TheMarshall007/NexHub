@@ -1080,16 +1080,23 @@ tr:last-child td {
   width: min(500px, 100%);
   padding: 20px;
 }
-.players-modal pre {
-  min-height: 100px;
+.players-count,
+.players-message {
+  margin: 12px 0;
+  color: var(--muted);
+}
+.players-count {
+  color: var(--text);
+  font-weight: 700;
+}
+.players-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(50vh, 420px);
+  overflow: auto;
   padding: 12px;
   color: var(--text);
-  font:
-    11px/1.7 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  white-space: pre-wrap;
+  list-style-position: inside;
   background: var(--surface-2);
   border-radius: 8px;
 }

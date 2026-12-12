@@ -687,7 +687,10 @@ function App() {
     (localStorage.getItem("serverdock-theme") as "dark" | "light") ?? "dark",
   );
   const [mobileNav, setMobileNav] = useState(false);
-  const [players, setPlayers] = useState<{ name: string; value: string }>();
+  const [players, setPlayers] = useState<{
+    name: string;
+    result: { players: string[] | null; supported: boolean };
+  }>();
   const [rootInput, setRootInput] = useState("");
 
   useEffect(() => {
@@ -771,15 +774,7 @@ function App() {
   const viewPlayers = async (server: ServerItem) => {
     try {
       const result = await api.players(server.id);
-      setPlayers({
-        name: server.name,
-        value:
-          result.players === null
-            ? "Consulta indisponível. Falha não será interpretada como zero jogadores."
-            : result.players.length
-              ? result.players.join("\n")
-              : "Nenhum jogador conectado.",
-      });
+      setPlayers({ name: server.name, result });
     } catch (error) {
       showToast(error, true);
     }
@@ -1350,14 +1345,36 @@ function App() {
           <section className="players-modal" role="dialog" aria-modal="true">
             <div className="modal-head">
               <div>
-                <p className="eyebrow">STATUS DO JOGO</p>
+                <p className="eyebrow">JOGADORES ONLINE</p>
                 <h2>{players.name}</h2>
               </div>
               <button className="icon-button" onClick={() => setPlayers(undefined)}>
                 <X size={19} />
               </button>
             </div>
-            <pre>{players.value}</pre>
+            {!players.result.supported ? (
+              <p className="players-message">Este adaptador não oferece consulta de nomes de jogadores.</p>
+            ) : players.result.players === null ? (
+              <p className="players-message">
+                Não foi possível consultar os jogadores agora. Isso não significa que o servidor esteja vazio.
+              </p>
+            ) : (
+              <>
+                <p className="players-count">
+                  {players.result.players.length} jogador{players.result.players.length === 1 ? "" : "es"} conectado
+                  {players.result.players.length === 1 ? "" : "s"}
+                </p>
+                {players.result.players.length > 0 ? (
+                  <ol className="players-list">
+                    {players.result.players.map((name, index) => (
+                      <li key={`${index}-${name}`}>{name}</li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="players-message">Nenhum jogador conectado.</p>
+                )}
+              </>
+            )}
             <Button onClick={() => setPlayers(undefined)}>Fechar</Button>
           </section>
         </div>

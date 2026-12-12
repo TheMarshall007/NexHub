@@ -49,12 +49,12 @@ export function parseA2SPlayers(packet: Buffer): SteamPlayer[] {
   let i = 6;
   for (let n = 0; n < count; n++) {
     if (i >= packet.length) throw new Error("Truncated A2S_PLAYER response");
-    const index = packet[i++]!;
+    i += 1; // player index
     const name = cstring(packet, i);
     i = name.next;
     if (i + 8 > packet.length) throw new Error("Truncated A2S_PLAYER fields");
     players.push({
-      name: name.value || `Player ${index + 1}`,
+      name: name.value,
       score: packet.readInt32LE(i),
       durationSeconds: packet.readFloatLE(i + 4),
     });

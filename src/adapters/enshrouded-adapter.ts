@@ -78,7 +78,7 @@ export class EnshroudedAdapter implements GameAdapter {
     if (server.gamePort === undefined) return null;
     try {
       const players = await this.query.players(server.host, server.gamePort);
-      return players.map((player) => player.name).filter(Boolean);
+      return players.map((player) => player.name.trim() || "Nome não informado pelo servidor");
     } catch {
       return null;
     }

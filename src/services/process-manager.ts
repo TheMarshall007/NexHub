@@ -398,6 +398,10 @@ export class ProcessManager {
     return (await this.adapters.get(server.adapter)?.getPlayerCount(server)) ?? null;
   }
 
+  supportsPlayerList(server: ServerRecord): boolean {
+    return this.adapters.get(server.adapter)?.capabilitiesFor(server).playerList ?? false;
+  }
+
   supportsShutdown(server: ServerRecord): boolean {
     if (!(this.adapters.get(server.adapter)?.capabilitiesFor(server).gracefulShutdown ?? false)) return false;
     if (server.adapter !== "generic" || !server.shutdownInput) return true;
