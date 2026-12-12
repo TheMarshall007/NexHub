@@ -133,7 +133,7 @@ O painel salva ID de canal e mensagem no SQLite e edita a mensagem existente. Se
 
 ## Execução no Windows
 
-Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. Na primeira execução, o launcher compila o pequeno app Windows da bandeja; depois abre o painel local e mantém o ícone NexHost na área de notificação. Pelo menu da bandeja, você pode abrir o painel, desligar o bot/painel com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS, .NET 9 SDK e a configuração inicial (`npm.cmd run setup`). A saída de inicialização fica em `data/logs/`.
+Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher usa o Windows PowerShell e WinForms já incluídos no Windows para manter o ícone NexHost na área de notificação, sem compilar ou executar um auxiliar .NET. Pelo menu da bandeja, você pode abrir o painel, desligar o controlador com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS e a configuração inicial (`npm.cmd run setup`). A saída das ações da bandeja fica em `data/logs/`.
 
 ```powershell
 npm.cmd run dev
