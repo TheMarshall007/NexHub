@@ -133,7 +133,7 @@ O painel salva ID de canal e mensagem no SQLite e edita a mensagem existente. Se
 
 ## Execução no Windows
 
-Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher compila o NexHost se necessário, inicia o controlador em segundo plano, aguarda o painel local responder e abre `http://127.0.0.1:3210` (ou a porta definida em `WEB_ADMIN_PORT`). Se já estiver em execução, apenas abre o painel. É necessário ter Node.js 24 LTS instalado e concluir a configuração inicial com `npm.cmd run setup`.
+Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher compila o NexHost se necessário, inicia o controlador em segundo plano, aguarda o painel local responder e abre `http://127.0.0.1:3210` (ou a porta definida em `WEB_ADMIN_PORT`). Se já estiver em execução, apenas abre o painel. É necessário ter Node.js 24 LTS instalado e concluir a configuração inicial com `npm.cmd run setup`. A saída de inicialização fica em `data/logs/`; se o processo encerrar ou o painel não responder, o launcher mostra as últimas mensagens de erro.
 
 ```powershell
 npm.cmd run dev

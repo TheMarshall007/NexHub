@@ -8,6 +8,11 @@ if (-not (Test-Path -LiteralPath $EntryPoint -PathType Leaf)) {
 
 $NodePath = (Get-Command node.exe -ErrorAction Stop).Source
 $PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
+$LogDirectory = Join-Path $ProjectRoot 'data\logs'
+New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
+$LogStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$StdoutPath = Join-Path $LogDirectory "serverdock-$LogStamp.stdout.log"
+$StderrPath = Join-Path $LogDirectory "serverdock-$LogStamp.stderr.log"
 if (Test-Path -LiteralPath $PidPath) {
     try {
         $Lock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
@@ -23,5 +28,5 @@ if (Test-Path -LiteralPath $PidPath) {
     }
 }
 
-$Process = Start-Process -FilePath $NodePath -ArgumentList ('"{0}"' -f $EntryPoint) -WorkingDirectory $ProjectRoot -WindowStyle Hidden -PassThru
-Write-Output "ServerDock iniciado. PID inicial: $($Process.Id). Consulte status.ps1 para o estado atual."
+$Process = Start-Process -FilePath $NodePath -ArgumentList ('"{0}"' -f $EntryPoint) -WorkingDirectory $ProjectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $StdoutPath -RedirectStandardError $StderrPath
+Write-Output "NexHost iniciado. PID inicial: $($Process.Id). Logs: $LogDirectory"

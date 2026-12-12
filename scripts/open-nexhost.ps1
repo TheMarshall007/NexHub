@@ -76,7 +76,31 @@ while ((Get-Date) -lt $Deadline) {
 }
 
 if (-not $Ready) {
-    throw "NexHost did not respond on 127.0.0.1:$Port within 30 seconds. Check data\logs and try again."
+    $ProcessStillRunning = $false
+    if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
+        try {
+            $Lock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
+            Get-Process -Id ([int]$Lock.pid) -ErrorAction Stop | Out-Null
+            $ProcessStillRunning = $true
+        }
+        catch {
+            $ProcessStillRunning = $false
+        }
+    }
+
+    $LogDirectory = Join-Path $ProjectRoot 'data\logs'
+    $LatestErrorLog = Get-ChildItem -LiteralPath $LogDirectory -Filter 'serverdock-*.stderr.log' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if ($LatestErrorLog) {
+        Write-Host "Recent NexHost startup errors ($($LatestErrorLog.FullName)):"
+        Get-Content -LiteralPath $LatestErrorLog.FullName -Tail 40
+    }
+
+    if ($ProcessStillRunning) {
+        throw "NexHost process is still running, but the admin panel did not respond on 127.0.0.1:$Port. Review data\logs and .env."
+    }
+    throw 'NexHost exited before the admin panel became available. Review the startup output above and data\logs.'
 }
 
 Start-Process "http://127.0.0.1:$Port/"
