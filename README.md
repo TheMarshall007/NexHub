@@ -185,3 +185,17 @@ O adaptador `enshrouded` inicia `enshrouded_server.exe` no diretório configurad
 Disponibilidade usa Steam A2S_INFO e os marcadores oficiais de log `HostOnline`/`Host_Online`. A2S_PLAYER usa o desafio padrão do protocolo Steam e expõe nomes quando a resposta da build os fornece; a instalação local examinada era o Steam build `27235125`, mas não foi iniciada para teste de rede, então a resposta ao vivo dessa build permanece sem validação. A contagem A2S_INFO é a fonte para desligamento por inatividade.
 
 No Windows, o processo é iniciado com console próprio e o encerramento pede CTRL+C nativo por `GenerateConsoleCtrlEvent`, aguardando o processo sair; não escreve comandos no stdin nem encerra à força. Se o sinal falhar ou o processo não sair dentro do timeout, o NexHost mantém o processo ativo e informa a falha. O servidor documenta salvamento automático periódico dos mundos no diretório `saveDirectory`; não há confirmação de save imediato via protocolo. Veja [FAQ oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16056312924957-Dedicated-Server-FAQ) e [configuração oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16055441447709-Dedicated-Server-Configuration).
+
+## Teste isolado de independência de processos
+
+Este roteiro inicia dois servidores dedicados fictícios de baixo consumo, não os jogos instalados: um fixture compatível com RCON do Project Zomboid e outro com Steam A2S/UDP e sinal de console do Enshrouded. Os cadastros, saves de verificação, logs, token e SQLite ficam em `.test-process-cycle-data`; a aplicação de teste usa `http://127.0.0.1:3219`. O script remove as credenciais Discord do ambiente e aponta Dotenv para um arquivo isolado vazio.
+
+No PowerShell, a partir desta worktree:
+
+```powershell
+.\scripts\start-process-independence-fixtures.ps1
+```
+
+No primeiro uso, copie o token local que o setup mostrar. Entre no painel, inicie os dois cadastros e confirme o estado `ONLINE`. Pressione Ctrl+C no terminal para encerrar somente o NexHost. Abra o mesmo script novamente; use o mesmo token, verifique que ambos os processos foram reassociados e então desligue cada um pelo painel. O fixture PZ salva e responde `quit` via RCON. O fixture Enshrouded salva e encerra ao receber o sinal de console Windows. Confira os marcadores `.test-process-cycle-data/saves/pz/pz.save-marker` e `.test-process-cycle-data/saves/enshrouded/ensh.save-marker`.
+
+Os executáveis gerados ficam em `.test-fixtures/process-cycle`, a RAM estimada é 128 MB por cadastro, e as portas de teste são UDP 41991, UDP 41992 e TCP RCON 41993, todas vinculadas a loopback. Não copie executáveis ou banco para a instalação principal, nem altere os cadastros do banco normal. O teste exige .NET 9 instalado e que o Windows permita executar os binários gerados; o roteiro não contorna políticas de controle de aplicativos. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.

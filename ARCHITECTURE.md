@@ -23,3 +23,7 @@ O processo dedicado ? lan?ado com console pr?prio no Windows. O encerramento usa
 ## Identificacao isolada por cadastro
 
 Os bloqueios de processos sao avaliados em relacao ao cadastro solicitado. Um processo identificado como Enshrouded nao bloqueia o Project Zomboid se os executaveis configurados forem distintos, e vice-versa; processos compativeis com mais de um cadastro continuam ambiguos e bloqueiam a inicializacao. Para lancadores `.bat` cuja linha de comando esteja inacessivel, o processo continua sendo um possivel candidato do Project Zomboid e nao e descartado por suposicao.
+
+## Validação manual de process independence (fixtures)
+
+Use `scripts/start-process-independence-fixtures.ps1` nesta worktree para executar o ciclo completo sem abrir nenhum servidor de jogo real. Veja `README.md` na seção **Teste isolado de independência de processos** para portas, credencial, isolamento do banco e passos de validação. O fixture Enshrouded recebe o PID persistido ao desligar após reassociação; o teste automatizado cobre este caminho sem sinalizar processo do sistema.

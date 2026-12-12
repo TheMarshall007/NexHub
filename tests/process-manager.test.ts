@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 
@@ -23,6 +24,74 @@ afterEach(() => {
 });
 
 describe("managed process launch", () => {
+  it("passes the persisted Enshrouded PID to graceful shutdown after controller reattachment", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "reattached-ensh",
+      name: "Enshrouded fixture",
+      game: "Enshrouded",
+      adapter: "enshrouded",
+      executablePath: path.join(fixtureRoot, "enshrouded_server.exe"),
+      workingDirectory: fixtureRoot,
+      gamePort: 41992,
+      gameProtocol: "udp",
+      estimatedRamMb: 128,
+    });
+    const server = repository.get("reattached-ensh")!;
+    const processId = server.id;
+    const pid = 765432;
+    const identity = {
+      pid,
+      executablePath: server.executablePath,
+      commandLine: `"${server.executablePath}"`,
+      workingDirectory: server.workingDirectory,
+    };
+    const configHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          adapter: server.adapter,
+          executablePath: path.resolve(server.executablePath),
+          workingDirectory: path.resolve(server.workingDirectory),
+          args: server.args,
+          environmentReferences: server.environmentReferences,
+          gamePort: server.gamePort,
+          gameProtocol: server.gameProtocol,
+          monitoringPort: server.monitoringPort,
+          rconPort: server.rconPort,
+          rconPasswordEnv: server.rconPasswordEnv,
+        }),
+      )
+      .digest("hex");
+    let inspections = 0;
+    const manager = new ProcessManager(repository, {
+      processInspector: async () => (inspections++ === 0 ? [identity] : []),
+    });
+    const managed = manager as unknown as {
+      adapters: Map<string, unknown>;
+    };
+    repository.setManagedProcess(processId, pid, configHash, new Date().toISOString());
+    repository.setState(processId, "UNKNOWN");
+    let shutdownPid: number | undefined;
+    managed.adapters.set("enshrouded", {
+      capabilitiesFor: () => ({ gracefulShutdown: true, readinessProbe: true }),
+      checkReadiness: async () => ({ ready: true, source: "udp" }),
+      shutdown: async (_server: unknown, suppliedPid?: number) => {
+        shutdownPid = suppliedPid;
+        return true;
+      },
+    });
+
+    await manager.reconcilePersistedProcesses();
+    expect(manager.isManaged(processId)).toBe(true);
+    await manager.stop(repository.get(processId)!, "test-user");
+
+    expect(shutdownPid).toBe(pid);
+    expect(repository.get(processId)?.state).toBe("OFFLINE");
+  }, 10000);
+
   it("runs an authorized fake script without passing the Discord token to it", async () => {
     const previousToken = process.env["DISCORD_TOKEN"];
     process.env["DISCORD_TOKEN"] = "fixture-secret";

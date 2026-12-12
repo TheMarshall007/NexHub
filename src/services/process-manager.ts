@@ -576,7 +576,7 @@ export class ProcessManager {
               !child.stdin.destroyed &&
               (child.stdin.write(`${server.shutdownInput}\n`), child.stdin.end(), true),
             )
-          : await adapter.shutdown(server, child?.pid);
+          : await adapter.shutdown(server, child?.pid ?? managed.pid);
     } catch {
       completed = false;
     }
