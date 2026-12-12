@@ -1,6 +1,8 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
 import Database from "better-sqlite3";
 
 const fixtureRoot = path.resolve("tests/fixtures");
@@ -24,6 +26,54 @@ afterEach(() => {
 });
 
 describe("managed process launch", () => {
+  it("confirms Enshrouded shutdown by the game PID and then closes its launcher", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "enshrouded-with-launcher",
+      name: "Enshrouded fixture",
+      game: "Enshrouded",
+      adapter: "enshrouded",
+      executablePath: path.join(fixtureRoot, "enshrouded_server.exe"),
+      workingDirectory: fixtureRoot,
+      gamePort: 41992,
+      gameProtocol: "udp",
+      estimatedRamMb: 128,
+    });
+    const server = repository.get("enshrouded-with-launcher")!;
+    const identity = {
+      pid: 765432,
+      executablePath: server.executablePath,
+      commandLine: `"${server.executablePath}"`,
+      workingDirectory: server.workingDirectory,
+    };
+    const processInspector = vi.fn(async () => []);
+    const manager = new ProcessManager(repository, { processInspector });
+    const launcher = Object.assign(new EventEmitter(), {
+      pid: 765431,
+      exitCode: null,
+      kill: vi.fn(),
+    }) as unknown as ChildProcess;
+    const internals = manager as unknown as {
+      processes: Map<string, { pid: number; configHash: string; child: ChildProcess }>;
+      adapters: Map<string, unknown>;
+    };
+    internals.processes.set(server.id, { pid: identity.pid, configHash: "fixture", child: launcher });
+    internals.adapters.set("enshrouded", {
+      capabilitiesFor: () => ({ gracefulShutdown: true }),
+      shutdown: vi.fn(async () => true),
+    });
+    repository.setState(server.id, "RUNNING");
+
+    await manager.stop(server, "test-user");
+
+    expect(processInspector).toHaveBeenCalled();
+    expect(launcher.kill).toHaveBeenCalledOnce();
+    expect(repository.get(server.id)?.state).toBe("OFFLINE");
+  });
+
   it.each(["UNKNOWN", "OFFLINE"] as const)(
     "reattaches the persisted Enshrouded PID from %s and passes it to graceful shutdown",
     async (previousState) => {

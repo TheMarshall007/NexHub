@@ -99,7 +99,21 @@ public static class ServerDockConsoleSignal {
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GenerateConsoleCtrlEvent(uint type, uint group);
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool FreeConsole();
 }
-'@; [void][ServerDockConsoleSignal]::FreeConsole(); if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw ('AttachConsole failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(1,${pid})) { throw ('GenerateConsoleCtrlEvent failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) } } finally { [void][ServerDockConsoleSignal]::FreeConsole() }`;
+'@; [void][ServerDockConsoleSignal]::FreeConsole(); if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw ('AttachConsole failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(0,0)) { throw ('GenerateConsoleCtrlEvent failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) } } finally { [void][ServerDockConsoleSignal]::FreeConsole() }`;
+}
+
+export function windowsConsoleLaunchCommand(executable: string, args: string[]) {
+  const quote = (argument: string) => {
+    if (/["&|<>^%!\r\n]/.test(argument))
+      throw new Error("O comando Enshrouded contém caracteres que não podem ser passados com segurança ao cmd.exe.");
+    return '"' + argument + '"';
+  };
+  const command = 'start "" /wait /min ' + [executable, ...args].map(quote).join(" ");
+  return {
+    file: process.env["ComSpec"] ?? "cmd.exe",
+    args: ["/d", "/s", "/c", command],
+    verbatim: true,
+  };
 }
 
 export class EnshroudedAdapter implements GameAdapter {
@@ -173,8 +187,8 @@ export class EnshroudedAdapter implements GameAdapter {
 
   async shutdown(_server: ServerConfig, pid?: number): Promise<boolean> {
     if (process.platform !== "win32" || !pid || !Number.isInteger(pid)) return false;
-    // Enshrouded handles a native CTRL_BREAK_EVENT as a graceful shutdown. Its
-    // detached Node child is a Windows process group whose id matches its PID.
+    // Enshrouded handles a native CTRL_C_EVENT as a graceful shutdown. The
+    // game gets its own console; signaling group 0 reaches the attached console.
     try {
       await execFile(
         "powershell.exe",
@@ -191,8 +205,8 @@ export class EnshroudedAdapter implements GameAdapter {
             : String(error);
       throw new Error(
         details
-          ? `Falha ao enviar CTRL_BREAK ao processo ${pid}: ${details}`
-          : `Falha ao enviar CTRL_BREAK ao processo ${pid}.`,
+          ? `Falha ao enviar CTRL+C ao processo ${pid}: ${details}`
+          : `Falha ao enviar CTRL+C ao processo ${pid}.`,
       );
     }
   }
