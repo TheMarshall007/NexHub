@@ -16,6 +16,7 @@ const expected = [
     adapter: "project-zomboid",
     executablePath: path.join(bin, "pz-fixture-server.exe"),
     workingDirectory: bin,
+    args: ["FixtureDedicatedServer.dll"],
     saveDirectory: path.join(data, "saves", "pz"),
     logDirectory: path.join(data, "logs", "pz"),
     environmentReferences: { NX_FIXTURE_ROOT: "NX_FIXTURE_PZ_ROOT", NX_FIXTURE_MODE: "NX_FIXTURE_PZ_MODE" },
@@ -36,6 +37,7 @@ const expected = [
     adapter: "enshrouded",
     executablePath: path.join(bin, "enshrouded_server.exe"),
     workingDirectory: bin,
+    args: ["FixtureDedicatedServer.dll"],
     saveDirectory: path.join(data, "saves", "enshrouded"),
     logDirectory: path.join(data, "logs", "enshrouded"),
     environmentReferences: { NX_FIXTURE_ROOT: "NX_FIXTURE_ENSH_ROOT", NX_FIXTURE_MODE: "NX_FIXTURE_ENSH_MODE" },
@@ -52,13 +54,14 @@ const expected = [
 
 for (const record of expected) {
   const current = repository.get(record.id);
+  const expectedArgs = record.args ?? [];
   if (!current) repository.add(record);
   else if (current.executablePath !== record.executablePath || current.adapter !== record.adapter) {
     throw new Error(`Fixture ${record.id} já existe com configuração diferente; nenhum registro foi alterado.`);
-  } else if (JSON.stringify(current.args) !== JSON.stringify(record.args)) {
+  } else if (JSON.stringify(current.args) !== JSON.stringify(expectedArgs)) {
     if (current.state !== "OFFLINE" || repository.getManagedProcess(record.id))
       throw new Error(`Fixture ${record.id} está ativo ou vinculado; nenhum registro foi alterado.`);
-    repository.update({ ...current, ...record });
+    repository.update({ ...current, ...record, args: expectedArgs });
   }
   const actual = repository.get(record.id);
   if (!actual?.enabled) throw new Error(`Fixture ${record.id} está desabilitado; nenhum registro foi alterado.`);
