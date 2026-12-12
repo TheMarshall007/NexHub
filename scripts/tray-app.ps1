@@ -76,7 +76,12 @@ $timer.Add_Tick({
         $output = if (Test-Path -LiteralPath $script:ActionOutputLog) { Get-Content -LiteralPath $script:ActionOutputLog -Raw } else { '' }
         $errors = if (Test-Path -LiteralPath $script:ActionErrorLog) { Get-Content -LiteralPath $script:ActionErrorLog -Raw } else { '' }
         $script:ActionProcess = $null
-        if ($exitCode -ne 0) {
+        $actionSucceeded = $exitCode -eq 0
+        if (-not $actionSucceeded -and $script:ActionName -eq 'abrir o painel' -and $output -match 'NexHost admin panel opened in your browser\.') {
+            # open-nexhost.ps1 writes this only after the local HTTP panel responds.
+            $actionSucceeded = $true
+        }
+        if (-not $actionSucceeded) {
             $detail = ($errors + "`r`n" + $output).Trim()
             if ($detail.Length -gt 1800) { $detail = $detail.Substring($detail.Length - 1800) }
             [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte data\logs.`r`n$detail", 'NexHost', 'OK', 'Error') | Out-Null
