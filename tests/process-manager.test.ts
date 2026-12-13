@@ -10,7 +10,7 @@ process.env["ALLOWED_SERVER_ROOTS"] = fixtureRoot;
 process.env["HOST_MIN_FREE_MEMORY_MB"] = "1";
 const { migrateDatabase } = await import("../src/db/database.js");
 const { ServerRepository } = await import("../src/db/server-repository.js");
-const { ProcessManager } = await import("../src/services/process-manager.js");
+const { ProcessManager, effectiveShutdownTimeoutSeconds } = await import("../src/services/process-manager.js");
 const databases: Database.Database[] = [];
 const spawnedPids: number[] = [];
 
@@ -26,6 +26,12 @@ afterEach(() => {
 });
 
 describe("managed process launch", () => {
+  it("allows enough time for Enshrouded to save before reporting a failed shutdown", () => {
+    expect(effectiveShutdownTimeoutSeconds({ adapter: "enshrouded", shutdownTimeoutSeconds: 30 })).toBe(120);
+    expect(effectiveShutdownTimeoutSeconds({ adapter: "enshrouded", shutdownTimeoutSeconds: 180 })).toBe(180);
+    expect(effectiveShutdownTimeoutSeconds({ adapter: "generic", shutdownTimeoutSeconds: 30 })).toBe(30);
+  });
+
   it("confirms Enshrouded shutdown by the game PID and then closes its launcher", async () => {
     const database = new Database(":memory:");
     databases.push(database);
@@ -72,6 +78,53 @@ describe("managed process launch", () => {
     expect(processInspector).toHaveBeenCalled();
     expect(launcher.kill).toHaveBeenCalledOnce();
     expect(repository.get(server.id)?.state).toBe("OFFLINE");
+  });
+
+  it("waits for the Enshrouded executable instead of mistaking its cmd launcher for the game", async () => {
+    const database = new Database(":memory:");
+    databases.push(database);
+    migrateDatabase(database);
+    const repository = new ServerRepository(database);
+    repository.add({
+      id: "enshrouded-start-race",
+      name: "Enshrouded fixture",
+      game: "Enshrouded",
+      adapter: "enshrouded",
+      executablePath: path.join(fixtureRoot, "enshrouded_server.exe"),
+      workingDirectory: fixtureRoot,
+      gamePort: 41992,
+      gameProtocol: "udp",
+      estimatedRamMb: 128,
+    });
+    const server = repository.get("enshrouded-start-race")!;
+    const launcherIdentity = {
+      pid: 23508,
+      executablePath: "C:\\Windows\\System32\\cmd.exe",
+      commandLine: `cmd.exe /c start "" /wait "${server.executablePath}"`,
+      workingDirectory: server.workingDirectory,
+    };
+    const gameIdentity = {
+      pid: 34104,
+      executablePath: server.executablePath,
+      commandLine: `"${server.executablePath}"`,
+      workingDirectory: server.workingDirectory,
+    };
+    let inspection = 0;
+    const manager = new ProcessManager(repository, {
+      processInspector: vi.fn(async () => (inspection++ === 0 ? [launcherIdentity] : [launcherIdentity, gameIdentity])),
+    });
+    const child = Object.assign(new EventEmitter(), {
+      pid: launcherIdentity.pid,
+      exitCode: null,
+    }) as unknown as ChildProcess;
+    const internals = manager as unknown as {
+      waitForEnshroudedPid: (child: ChildProcess, server: typeof server, timeoutMs: number) => Promise<number>;
+    };
+
+    const pid = await internals.waitForEnshroudedPid(child, server, 1000);
+
+    expect(pid).toBe(gameIdentity.pid);
+    expect(inspection).toBe(2);
   });
 
   it.each(["UNKNOWN", "OFFLINE"] as const)(

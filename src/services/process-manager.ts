@@ -35,6 +35,12 @@ export interface StartResourceAssessment {
   minimumFreeDiskMb: number;
 }
 
+export function effectiveShutdownTimeoutSeconds(
+  server: Pick<ServerRecord, "adapter" | "shutdownTimeoutSeconds">,
+): number {
+  return server.adapter === "enshrouded" ? Math.max(server.shutdownTimeoutSeconds, 120) : server.shutdownTimeoutSeconds;
+}
+
 export interface ServerStartAssessment {
   blockers: string[];
   resources: StartResourceAssessment;
@@ -612,7 +618,8 @@ export class ProcessManager {
       );
     }
 
-    const deadline = Date.now() + server.shutdownTimeoutSeconds * 1000;
+    const shutdownTimeoutSeconds = effectiveShutdownTimeoutSeconds(server);
+    const deadline = Date.now() + shutdownTimeoutSeconds * 1000;
     let exited = child !== undefined && server.adapter !== "enshrouded" ? child.exitCode !== null : false;
     while (!exited && Date.now() < deadline) {
       await delay(500);
@@ -631,9 +638,7 @@ export class ProcessManager {
     }
     if (!exited) {
       this.setState(server.id, "RUNNING");
-      throw new Error(
-        `O comando foi enviado, mas o processo continua ativo após ${server.shutdownTimeoutSeconds} segundos.`,
-      );
+      throw new Error(`O comando foi enviado, mas o processo continua ativo após ${shutdownTimeoutSeconds} segundos.`);
     }
     if (server.adapter === "enshrouded" || !child) {
       this.processes.delete(server.id);
@@ -676,8 +681,13 @@ export class ProcessManager {
 
   private async waitForEnshroudedPid(child: ChildProcess, server: ServerRecord, timeoutMs: number): Promise<number> {
     const deadline = Date.now() + timeoutMs;
+    const expectedExecutable = path.resolve(server.executablePath).toLowerCase();
     while (Date.now() < deadline) {
-      const matches = findConfiguredProcesses(server, await this.processInspector());
+      const matches = (await this.processInspector()).filter(
+        (processInfo) =>
+          processInfo.executablePath !== null &&
+          path.resolve(processInfo.executablePath).toLowerCase() === expectedExecutable,
+      );
       if (matches.length === 1) return matches[0]!.pid;
       if (matches.length > 1)
         throw new Error(
