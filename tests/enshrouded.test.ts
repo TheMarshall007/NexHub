@@ -104,7 +104,9 @@ describe("Enshrouded startup and shutdown signals", () => {
     const script = windowsConsoleSignalScript(1234);
     expect(script).toContain("FreeConsole()");
     expect(script).toContain("AttachConsole(1234)");
-    expect(script).toContain("GenerateConsoleCtrlEvent(0,0)");
+    expect(script).toContain("GenerateConsoleCtrlEvent(1,0)");
+    expect(script).toContain("HandlerRoutine");
+    expect(script).toContain("IgnoreConsoleSignal");
     expect(script).toContain("AttachConsole failed:");
     expect(script).not.toContain("stdin");
     expect(() => windowsConsoleSignalScript(0)).toThrow();

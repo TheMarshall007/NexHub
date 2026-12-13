@@ -27,8 +27,8 @@ afterEach(() => {
 
 describe("managed process launch", () => {
   it("allows enough time for Enshrouded to save before reporting a failed shutdown", () => {
-    expect(effectiveShutdownTimeoutSeconds({ adapter: "enshrouded", shutdownTimeoutSeconds: 30 })).toBe(120);
-    expect(effectiveShutdownTimeoutSeconds({ adapter: "enshrouded", shutdownTimeoutSeconds: 180 })).toBe(180);
+    expect(effectiveShutdownTimeoutSeconds({ adapter: "enshrouded", shutdownTimeoutSeconds: 30 })).toBe(240);
+    expect(effectiveShutdownTimeoutSeconds({ adapter: "enshrouded", shutdownTimeoutSeconds: 300 })).toBe(300);
     expect(effectiveShutdownTimeoutSeconds({ adapter: "generic", shutdownTimeoutSeconds: 30 })).toBe(30);
   });
 

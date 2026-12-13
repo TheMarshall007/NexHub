@@ -38,7 +38,7 @@ export interface StartResourceAssessment {
 export function effectiveShutdownTimeoutSeconds(
   server: Pick<ServerRecord, "adapter" | "shutdownTimeoutSeconds">,
 ): number {
-  return server.adapter === "enshrouded" ? Math.max(server.shutdownTimeoutSeconds, 120) : server.shutdownTimeoutSeconds;
+  return server.adapter === "enshrouded" ? Math.max(server.shutdownTimeoutSeconds, 240) : server.shutdownTimeoutSeconds;
 }
 
 export interface ServerStartAssessment {
