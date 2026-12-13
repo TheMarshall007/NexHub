@@ -18,6 +18,7 @@ import { config } from "../config.js";
 import { logger } from "../logging/logger.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { IdleShutdownService } from "../services/idle-shutdown.js";
+import { createServerDashboardEmbed } from "./server-dashboard.js";
 
 let lastPanelFingerprint: string | undefined;
 
@@ -291,6 +292,33 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       await interaction.reply({ content: "Painel atualizado.", flags: MessageFlags.Ephemeral });
       return;
     }
+    if (interaction.isButton() && interaction.customId === "sd:players") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const onlineServers = repository.list().filter((server) => server.state === "ONLINE");
+      const reports = await Promise.all(
+        onlineServers.map(async (server) => {
+          const supported = processManager.supportsPlayerList(server);
+          const players = supported ? await processManager.getPlayers(server) : null;
+          return `**${server.name}**\n${formatPlayerList(players, supported)}`;
+        }),
+      );
+      const content = reports.length ? reports.join("\n\n") : "Nenhum servidor está online.";
+      await interaction.editReply({ content: content.slice(0, 1900), allowedMentions: { parse: [] } });
+      return;
+    }
+    if (interaction.isButton() && interaction.customId === "sd:host") {
+      const [host, resources] = await Promise.all([getHostSnapshot(), processManager.getResourceSnapshot()]);
+      await interaction.reply({
+        content: [
+          `**Host NexHost** · CPU ${host.cpuPercent.toFixed(0)}% · uptime ${Math.floor(host.uptimeSeconds / 3600)} h`,
+          `RAM livre: ${host.freeMemoryMb.toLocaleString("pt-BR")} / ${host.totalMemoryMb.toLocaleString("pt-BR")} MB`,
+          `Reservada: ${resources.reservedForStartupMb.toLocaleString("pt-BR")} MB · margem para iniciar: ${resources.availableForNewStartMb.toLocaleString("pt-BR")} MB · mínimo livre: ${resources.minimumFreeMemoryMb.toLocaleString("pt-BR")} MB`,
+          `Disco livre: ${host.freeDiskMb.toLocaleString("pt-BR")} MB`,
+        ].join("\n"),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
     if (!interaction.isButton() || !interaction.customId.startsWith("sd:action:")) return;
     const [, , action, id] = interaction.customId.split(":");
     const server = id ? repository.get(id) : undefined;
@@ -388,34 +416,25 @@ async function updatePanel(
     const textChannel = channel as TextChannel | NewsChannel;
     const servers = repository.list().slice(0, 24);
     const [host, resources] = await Promise.all([getHostSnapshot(), processManager.getResourceSnapshot()]);
-    const embed = new EmbedBuilder()
-      .setTitle("NexHost · servidores")
-      .setColor(0x3273dc)
-      .setDescription(
-        [
-          `Host: CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb} / ${host.totalMemoryMb} MB · ${resources.reservedForStartupMb} MB reservados para inicializações · mínimo livre ${resources.minimumFreeMemoryMb} MB · ${resources.availableForNewStartMb} MB de margem disponível · disco livre ${host.freeDiskMb} MB`,
-          `Instâncias gerenciadas: ${processManager.activeCount} · Uptime do host: ${Math.floor(host.uptimeSeconds / 3600)} h`,
-          `Verificado: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}`,
-        ].join("\n"),
-      );
-    for (const server of servers) {
-      const playerQuery = processManager.supportsPlayerList(server)
-        ? "Lista disponível em /players e no menu do servidor."
-        : "Consulta de nomes não suportada ou não configurada.";
-      embed.addFields({
-        name: `${server.name} · ${server.state}`,
-        value: `${server.game}${server.gamePort ? ` · ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : ""}\n${playerQuery} · reserva estimada na inicialização: ${server.estimatedRamMb} MB`,
-        inline: true,
-      });
-    }
-    if (servers.length === 0)
-      embed.addFields({ name: "Sem servidores cadastrados", value: "Cadastre uma instância pela CLI local." });
-
+    const playerCounts = new Map<string, number | null>();
+    await Promise.all(
+      servers
+        .filter((server) => server.state === "ONLINE")
+        .map(async (server) => {
+          if (!processManager.supportsPlayerList(server)) {
+            playerCounts.set(server.id, null);
+            return;
+          }
+          const players = await processManager.getPlayers(server);
+          playerCounts.set(server.id, players === null ? null : players.length);
+        }),
+    );
+    const embed = createServerDashboardEmbed({ servers, host, resources, playerCounts });
     const components = [
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
           .setCustomId("sd:server")
-          .setPlaceholder("Escolha um servidor para ver ações")
+          .setPlaceholder("Selecione um servidor para gerenciar")
           .setMinValues(1)
           .setMaxValues(1)
           .addOptions(
@@ -430,7 +449,9 @@ async function updatePanel(
           .setDisabled(servers.length === 0),
       ),
       new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId("sd:refresh").setLabel("Atualizar").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("sd:refresh").setLabel("↻ Atualizar").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("sd:players").setLabel("♧ Jogadores").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("sd:host").setLabel("▣ Host").setStyle(ButtonStyle.Secondary),
       ),
     ];
     const payload = { embeds: [embed], components };
