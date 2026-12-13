@@ -20,15 +20,62 @@ if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
     throw 'Node.js was not found. Install Node.js 24 LTS and try again.'
 }
 
-if (-not (Test-Path -LiteralPath $EntryPoint -PathType Leaf)) {
+$ControllerProcessAlreadyRunning = $false
+if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
+    try {
+        $SavedLock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
+        Get-Process -Id ([int]$SavedLock.pid) -ErrorAction Stop | Out-Null
+        $ControllerProcessAlreadyRunning = $true
+    }
+    catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        # Stale PID: the normal startup path will validate it before removing it.
+    }
+    catch {
+        throw 'Saved process state could not be validated. Check data\serverdock.pid before starting.'
+    }
+}
+
+$BuildInputRoots = @(
+    (Join-Path $ProjectRoot 'src'),
+    (Join-Path $ProjectRoot 'web\src')
+)
+$BuildInputs = @(
+    Get-ChildItem -Path $BuildInputRoots -Recurse -File -Include '*.ts', '*.tsx', '*.js', '*.jsx', '*.css', '*.html' -ErrorAction SilentlyContinue
+)
+$BuildMetadata = @('package.json', 'package-lock.json', 'tsconfig.json', 'web\tsconfig.json', 'web\vite.config.ts', 'web\index.html') |
+    ForEach-Object { Join-Path $ProjectRoot $_ } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    ForEach-Object { Get-Item -LiteralPath $_ }
+$BuildInputs += $BuildMetadata
+$BuildOutputs = @(
+    (Join-Path $ProjectRoot 'dist'),
+    (Join-Path $ProjectRoot 'web\dist')
+) |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+    ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File }
+
+$BuildRequired = -not (Test-Path -LiteralPath $EntryPoint -PathType Leaf) -or
+    -not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'web\dist\index.html') -PathType Leaf)
+if (-not $BuildRequired -and $BuildInputs.Count -gt 0 -and $BuildOutputs.Count -gt 0) {
+    $LatestInput = ($BuildInputs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+    $LatestOutput = ($BuildOutputs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+    $BuildRequired = $LatestInput -gt $LatestOutput
+}
+
+if ($BuildRequired) {
+    if ($ControllerProcessAlreadyRunning) {
+        Write-Warning 'The source is newer than the compiled build. This running NexHost must be closed and reopened to use the updated version.'
+    }
+    else {
     if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
         throw 'npm.cmd was not found. Reinstall Node.js 24 LTS.'
     }
 
-    Write-Host 'Building NexHost for the first time...'
+    Write-Host 'Source changes detected. Building NexHost...'
     & npm.cmd run build
     if ($LASTEXITCODE -ne 0) {
         throw "Build failed (exit code $LASTEXITCODE)."
+    }
     }
 }
 

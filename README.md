@@ -137,7 +137,7 @@ O painel salva ID de canal e mensagem no SQLite e edita a mensagem existente. Se
 
 ## Execução no Windows
 
-Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher usa o Windows PowerShell e WinForms já incluídos no Windows para manter o ícone NexHost na área de notificação, sem compilar ou executar um auxiliar .NET. Pelo menu da bandeja, você pode abrir o painel, desligar o controlador com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS e a configuração inicial (`npm.cmd run setup`). A saída das ações da bandeja fica em `data/logs/`.
+Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher usa o Windows PowerShell e WinForms já incluídos no Windows para manter o ícone NexHost na área de notificação, sem compilar ou executar um auxiliar .NET. Ele recompila quando detecta fontes mais recentes que os arquivos de saída; se o controlador já estiver ativo, é necessário encerrá-lo pela bandeja e abri-lo novamente para carregar o build atualizado. Pelo menu da bandeja, você pode abrir o painel, desligar o controlador com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS e a configuração inicial (`npm.cmd run setup`). A saída das ações da bandeja fica em `data/logs/`.
 
 ```powershell
 npm.cmd run dev
@@ -190,7 +190,7 @@ O adaptador `enshrouded` inicia `enshrouded_server.exe` no diretório configurad
 
 Disponibilidade usa Steam A2S_INFO e os marcadores oficiais de log `HostOnline`/`Host_Online`. A2S_PLAYER usa o desafio padrão do protocolo Steam e expõe nomes quando a resposta da build os fornece; a instalação local examinada era o Steam build `27235125`, mas não foi iniciada para teste de rede, então a resposta ao vivo dessa build permanece sem validação. A contagem A2S_INFO é a fonte para desligamento por inatividade.
 
-No Windows, o processo é iniciado com console próprio e o encerramento pede CTRL+C nativo por `GenerateConsoleCtrlEvent`, aguardando o processo sair; não escreve comandos no stdin nem encerra à força. Se o sinal falhar ou o processo não sair dentro do timeout, o NexHost mantém o processo ativo e informa a falha. O servidor documenta salvamento automático periódico dos mundos no diretório `saveDirectory`; não há confirmação de save imediato via protocolo. Veja [FAQ oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16056312924957-Dedicated-Server-FAQ) e [configuração oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16055441447709-Dedicated-Server-Configuration).
+No Windows, o NexHost inicia o jogo em um console minimizado separado e aguarda até identificar o PID cujo caminho executável corresponda exatamente a `enshrouded_server.exe`; o PID intermediário de `cmd.exe` não é tratado como o jogo. Para desligar, anexa ao console do jogo e envia o evento nativo `CTRL_BREAK_EVENT`; aguarda a saída real do processo por pelo menos 240 segundos para permitir o salvamento e fechamento do mundo. O auxiliar consome a própria notificação de console; não escreve comandos no stdin nem encerra o jogo à força. Se o sinal falhar, o processo não sair ou não puder ser inspecionado com segurança, o NexHost mantém o estado `RUNNING` e informa a falha. O servidor mantém salvamentos rotativos e grava o mundo atual ao fechar; não há confirmação de save imediato via protocolo. Veja [FAQ oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16056312924957-Dedicated-Server-FAQ) e [configuração oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16055441447709-Dedicated-Server-Configuration).
 
 ## Teste isolado de independência de processos
 
@@ -213,4 +213,4 @@ node scripts/verify-process-independence-fixtures.mjs
 Remove-Item Env:NX_FIXTURE_USE_DOTNET, Env:DOTNET_HOST_PATH
 ```
 
-Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.
+Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT nativo no console do fixture Enshrouded; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.

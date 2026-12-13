@@ -10,6 +10,8 @@ if (-not $mutex.WaitOne(0, $false)) { exit 0 }
 $script:ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
 $script:ActionProcess = $null
 $script:ActionName = ''
+$script:ActionStartedAt = $null
+$script:StopActionTimeoutSeconds = 30
 $script:ActionErrorLog = ''
 $script:ActionOutputLog = ''
 $script:PidPath = Join-Path $script:ProjectRoot 'data\serverdock.pid'
@@ -45,6 +47,7 @@ function Start-NexHostAction {
     }
 
     $script:ActionName = $Name
+    $script:ActionStartedAt = Get-Date
     $logDir = Join-Path $script:ProjectRoot 'data\logs'
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -65,18 +68,85 @@ $stopItem.Add_Click({
         Start-NexHostAction -Name 'desligar o controlador' -ScriptName 'stop.ps1' -ConfirmedStop
     }
 })
-$exitItem.Add_Click({ $script:Form.Close() })
+$exitItem.Add_Click({
+    if ($script:ActionProcess -and -not $script:ActionProcess.HasExited -and $script:ActionName -eq 'desligar o controlador') {
+        [System.Windows.Forms.MessageBox]::Show('A solicitação de desligamento está em andamento. Aguarde a confirmação antes de sair da bandeja.', 'NexHost', 'OK', 'Information') | Out-Null
+        return
+    }
+    $script:Form.Close()
+})
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.Add_Tick({
     if ($script:ActionProcess) {
+        if (-not $script:ActionProcess.HasExited) {
+            $stopActionExpired = $script:ActionName -eq 'desligar o controlador' -and
+                $script:ActionStartedAt -and
+                ((Get-Date) - $script:ActionStartedAt).TotalSeconds -ge $script:StopActionTimeoutSeconds
+            if (-not $stopActionExpired) { return }
+
+            # stop.ps1 waits no more than 15 seconds. If its helper gets stuck,
+            # stop only that PowerShell helper and reconcile the controller PID.
+            try {
+                $script:ActionProcess.Kill()
+                $script:ActionProcess.WaitForExit(2000) | Out-Null
+            } catch { }
+            if (-not $script:ActionProcess.HasExited) {
+                Stop-Process -Id $script:ActionProcess.Id -Force -ErrorAction SilentlyContinue
+            }
+
+            $controllerRunning = $false
+            if (Test-Path -LiteralPath $script:PidPath) {
+                try {
+                    $record = Get-Content -LiteralPath $script:PidPath -Raw | ConvertFrom-Json
+                    Get-Process -Id ([int]$record.pid) -ErrorAction Stop | Out-Null
+                    $controllerRunning = $true
+                } catch { $controllerRunning = $false }
+            }
+
+            if (-not $controllerRunning) {
+                Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue
+                $script:ActionProcess = $null
+                $script:ActionStartedAt = $null
+                $script:Form.Close()
+                return
+            }
+
+            $script:ActionProcess = $null
+            $script:ActionStartedAt = $null
+            $script:ActionName = ''
+            [System.Windows.Forms.MessageBox]::Show(
+                'A confirmacao do desligamento excedeu 30 segundos. O controlador ainda aparece ativo; ele foi preservado. Consulte data\logs e tente novamente.',
+                'NexHost',
+                'OK',
+                'Error'
+            ) | Out-Null
+        }
+        if (-not $script:ActionProcess) { return }
         if (-not $script:ActionProcess.HasExited) { return }
         $script:ActionProcess.WaitForExit()
         $exitCode = $script:ActionProcess.ExitCode
         $output = if (Test-Path -LiteralPath $script:ActionOutputLog) { Get-Content -LiteralPath $script:ActionOutputLog -Raw } else { '' }
         $errors = if (Test-Path -LiteralPath $script:ActionErrorLog) { Get-Content -LiteralPath $script:ActionErrorLog -Raw } else { '' }
         $script:ActionProcess = $null
+        $script:ActionStartedAt = $null
         $actionSucceeded = $exitCode -eq 0
+        if ($script:ActionName -eq 'desligar o controlador') {
+            $controllerStopped = -not (Test-Path -LiteralPath $script:PidPath)
+            if (-not $controllerStopped) {
+                try {
+                    $record = Get-Content -LiteralPath $script:PidPath -Raw | ConvertFrom-Json
+                    $controllerPid = [int]$record.pid
+                    if ($controllerPid -gt 0) {
+                        $controllerStopped = -not (Get-Process -Id $controllerPid -ErrorAction SilentlyContinue)
+                    }
+                } catch { $controllerStopped = $false }
+            }
+            if ($controllerStopped) {
+                $actionSucceeded = $true
+                Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue
+            }
+        }
         if (-not $actionSucceeded -and $script:ActionName -eq 'abrir o painel' -and $output -match 'NexHost admin panel opened in your browser\.') {
             # open-nexhost.ps1 writes this only after the local HTTP panel responds.
             $actionSucceeded = $true
@@ -85,6 +155,9 @@ $timer.Add_Tick({
             $detail = ($errors + "`r`n" + $output).Trim()
             if ($detail.Length -gt 1800) { $detail = $detail.Substring($detail.Length - 1800) }
             [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte data\logs.`r`n$detail", 'NexHost', 'OK', 'Error') | Out-Null
+        } elseif ($script:ActionName -eq 'desligar o controlador') {
+            $script:Form.Close()
+            return
         }
     }
 

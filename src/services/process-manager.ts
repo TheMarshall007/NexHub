@@ -8,7 +8,7 @@ import type { ServerRecord, ServerState } from "../domain/server.js";
 import type { GameAdapter } from "../adapters/game-adapter.js";
 import { GenericGameAdapter } from "../adapters/generic-adapter.js";
 import { ProjectZomboidAdapter } from "../adapters/project-zomboid-adapter.js";
-import { EnshroudedAdapter } from "../adapters/enshrouded-adapter.js";
+import { EnshroudedAdapter, windowsConsoleLaunchCommand } from "../adapters/enshrouded-adapter.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { ServerRepository } from "../db/server-repository.js";
 import { resolveAuthorizedPath } from "../security/paths.js";
@@ -33,6 +33,12 @@ export interface StartResourceAssessment {
   availableForNewStartMb: number;
   freeDiskMb: number;
   minimumFreeDiskMb: number;
+}
+
+export function effectiveShutdownTimeoutSeconds(
+  server: Pick<ServerRecord, "adapter" | "shutdownTimeoutSeconds">,
+): number {
+  return server.adapter === "enshrouded" ? Math.max(server.shutdownTimeoutSeconds, 240) : server.shutdownTimeoutSeconds;
 }
 
 export interface ServerStartAssessment {
@@ -470,14 +476,10 @@ export class ProcessManager {
       child = spawn(command.file, command.args, {
         cwd: validatedCwd,
         shell: false,
-        windowsVerbatimArguments: command.verbatim ?? false,
+        windowsVerbatimArguments: ("verbatim" in command ? command.verbatim : undefined) ?? false,
         windowsHide: true,
         detached,
-        stdio: [
-          server.adapter === "generic" && server.shutdownInput ? "pipe" : "ignore",
-          detached ? "ignore" : "pipe",
-          detached ? "ignore" : "pipe",
-        ],
+        stdio: [server.adapter === "generic" && server.shutdownInput ? "pipe" : "ignore", "ignore", "ignore"],
         env: this.childEnvironment(server),
       });
     } catch (error) {
@@ -490,15 +492,28 @@ export class ProcessManager {
       this.reservations.delete(server.id);
       this.setState(server.id, "ERROR");
       child.kill();
-      throw new Error("O Windows n?o retornou o PID do processo; ele n?o foi registrado como gerenciado.");
+      throw new Error("O Windows não retornou o PID do processo; ele não foi registrado como gerenciado.");
+    }
+    let managedPid = child.pid;
+    if (server.adapter === "enshrouded") {
+      try {
+        managedPid = await this.waitForEnshroudedPid(child, server, server.startupTimeoutSeconds * 1000);
+      } catch (error) {
+        this.reservations.delete(server.id);
+        this.setState(server.id, "ERROR");
+        throw error;
+      }
     }
     const configHash = this.configHash(server);
-    this.processes.set(server.id, { pid: child.pid, configHash, child });
-    this.repository.setManagedProcess(server.id, child.pid, configHash, new Date().toISOString());
+    this.processes.set(server.id, { pid: managedPid, configHash, child });
+    this.repository.setManagedProcess(server.id, managedPid, configHash, new Date().toISOString());
     if (server.adapter === "enshrouded") (this.adapters.get(server.adapter) as EnshroudedAdapter).noteStarted(server);
     this.sessions.set(server.id, this.repository.startSession(server.id, "manual ou solicitação Discord"));
     this.repository.audit("server.start.requested", server.id, actorId);
-    logger.info({ serverId: server.id, pid: child.pid }, "Servidor dedicado iniciado");
+    logger.info(
+      { serverId: server.id, pid: managedPid, ...(managedPid !== child.pid ? { supervisorPid: child.pid } : {}) },
+      "Servidor dedicado iniciado",
+    );
     this.captureOutput(server, child);
     child.once("error", (error) => {
       logger.error({ serverId: server.id, err: error }, "Falha ao criar processo do servidor");
@@ -519,7 +534,12 @@ export class ProcessManager {
       if (this.processes.get(server.id)?.child === child) this.processes.delete(server.id);
       this.repository.audit("server.process.exited", server.id, null, { code, signal });
       const current = this.repository.get(server.id)?.state;
-      this.setState(server.id, code === 0 ? "OFFLINE" : current === "STOPPING" ? "OFFLINE" : "ERROR");
+      this.setState(
+        server.id,
+        code === 0 || current === "STOPPING" || (server.adapter === "enshrouded" && current === "OFFLINE")
+          ? "OFFLINE"
+          : "ERROR",
+      );
       logger.info({ serverId: server.id, code, signal }, "Processo do servidor finalizado");
     });
     if (detached) child.unref();
@@ -563,7 +583,7 @@ export class ProcessManager {
   private async stopUnlocked(server: ServerRecord, actorId: string | null): Promise<void> {
     const managed = this.processes.get(server.id);
     const child = managed?.child;
-    if (!managed || (child && child.exitCode !== null))
+    if (!managed || (child && child.exitCode !== null && server.adapter !== "enshrouded"))
       throw new Error("Não há processo gerenciado ativo para este servidor.");
     const adapter = this.adapters.get(server.adapter);
     if (!adapter?.capabilitiesFor(server).gracefulShutdown) {
@@ -575,6 +595,7 @@ export class ProcessManager {
       );
     this.setState(server.id, "STOPPING");
     let completed = false;
+    let shutdownError: string | undefined;
     try {
       completed =
         server.adapter === "generic" && server.shutdownInput
@@ -583,20 +604,26 @@ export class ProcessManager {
               !child.stdin.destroyed &&
               (child.stdin.write(`${server.shutdownInput}\n`), child.stdin.end(), true),
             )
-          : await adapter.shutdown(server, child?.pid ?? managed.pid);
-    } catch {
+          : await adapter.shutdown(server, server.adapter === "enshrouded" ? managed.pid : (child?.pid ?? managed.pid));
+    } catch (error) {
       completed = false;
+      shutdownError = error instanceof Error ? error.message : String(error);
     }
     if (!completed) {
       this.setState(server.id, "RUNNING");
-      throw new Error("O adaptador não confirmou o desligamento. O processo foi preservado.");
+      throw new Error(
+        shutdownError
+          ? `O adaptador não confirmou o desligamento. O processo foi preservado. ${shutdownError}`
+          : "O adaptador não confirmou o desligamento. O processo foi preservado.",
+      );
     }
 
-    const deadline = Date.now() + server.shutdownTimeoutSeconds * 1000;
-    let exited = child ? child.exitCode !== null : false;
+    const shutdownTimeoutSeconds = effectiveShutdownTimeoutSeconds(server);
+    const deadline = Date.now() + shutdownTimeoutSeconds * 1000;
+    let exited = child !== undefined && server.adapter !== "enshrouded" ? child.exitCode !== null : false;
     while (!exited && Date.now() < deadline) {
       await delay(500);
-      if (child) {
+      if (child && server.adapter !== "enshrouded") {
         exited = child.exitCode !== null;
       } else {
         try {
@@ -611,17 +638,16 @@ export class ProcessManager {
     }
     if (!exited) {
       this.setState(server.id, "RUNNING");
-      throw new Error(
-        `O comando foi enviado, mas o processo continua ativo após ${server.shutdownTimeoutSeconds} segundos.`,
-      );
+      throw new Error(`O comando foi enviado, mas o processo continua ativo após ${shutdownTimeoutSeconds} segundos.`);
     }
-    if (!child) {
+    if (server.adapter === "enshrouded" || !child) {
       this.processes.delete(server.id);
       this.repository.clearManagedProcess(server.id);
       const session = this.sessions.get(server.id);
       if (session !== undefined) this.repository.finishSession(session, null);
       this.sessions.delete(server.id);
       this.setState(server.id, "OFFLINE");
+      if (server.adapter === "enshrouded" && child && child.exitCode === null) child.kill();
     }
     this.repository.audit("server.stop.requested", server.id, actorId);
   }
@@ -632,6 +658,7 @@ export class ProcessManager {
       throw new Error("O adaptador Enshrouded exige o executável enshrouded_server.exe.");
     if (server.adapter === "enshrouded" && server.gameProtocol !== "udp")
       throw new Error("O protocolo de conexão do Enshrouded deve ser UDP.");
+    if (server.adapter === "enshrouded") return windowsConsoleLaunchCommand(filename, server.args);
     if (extension === ".exe") return { file: filename, args: server.args };
     if (extension === ".jar") return { file: "java.exe", args: ["-jar", filename, ...server.args] };
     if (extension === ".ps1")
@@ -650,6 +677,27 @@ export class ProcessManager {
       reconciledProcess && current === "OFFLINE" && (next === "RUNNING" || next === "ONLINE");
     if (current && current !== next && !adoptingVerifiedProcess) assertTransition(current, next);
     this.repository.setState(id, next);
+  }
+
+  private async waitForEnshroudedPid(child: ChildProcess, server: ServerRecord, timeoutMs: number): Promise<number> {
+    const deadline = Date.now() + timeoutMs;
+    const expectedExecutable = path.resolve(server.executablePath).toLowerCase();
+    while (Date.now() < deadline) {
+      const matches = (await this.processInspector()).filter(
+        (processInfo) =>
+          processInfo.executablePath !== null &&
+          path.resolve(processInfo.executablePath).toLowerCase() === expectedExecutable,
+      );
+      if (matches.length === 1) return matches[0]!.pid;
+      if (matches.length > 1)
+        throw new Error(
+          "Mais de um processo corresponde ao Enshrouded; o NexHost não consegue vincular uma instância com segurança.",
+        );
+      if (child.exitCode !== null)
+        throw new Error("O lançador Enshrouded encerrou antes de confirmar o processo do servidor.");
+      await delay(200);
+    }
+    throw new Error("O NexHost não conseguiu identificar o PID do Enshrouded após iniciar o lançador.");
   }
 
   private captureOutput(server: ServerRecord, child: ChildProcess): void {

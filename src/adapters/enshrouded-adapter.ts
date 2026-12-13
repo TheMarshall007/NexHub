@@ -94,12 +94,29 @@ export function windowsConsoleSignalScript(pid: number): string {
   return `$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class ServerDockConsoleSignal {
+  public delegate bool HandlerRoutine(uint type);
+  public static bool IgnoreConsoleSignal(uint type) { return true; }
+  public static HandlerRoutine IgnoreHandler = IgnoreConsoleSignal;
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);
-  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool SetConsoleCtrlHandler(HandlerRoutine handler, bool add);
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GenerateConsoleCtrlEvent(uint type, uint group);
   [DllImport("kernel32.dll", SetLastError=true)] public static extern bool FreeConsole();
 }
-'@; [void][ServerDockConsoleSignal]::FreeConsole(); if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw 'AttachConsole failed' }; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(1,0)) { throw 'GenerateConsoleCtrlEvent failed' } } finally { [void][ServerDockConsoleSignal]::FreeConsole() }`;
+'@; [void][ServerDockConsoleSignal]::FreeConsole(); if (-not [ServerDockConsoleSignal]::AttachConsole(${pid})) { throw ('AttachConsole failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }; $handler = [ServerDockConsoleSignal]::IgnoreHandler; [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler($handler,$true); try { if (-not [ServerDockConsoleSignal]::GenerateConsoleCtrlEvent(1,0)) { throw ('GenerateConsoleCtrlEvent failed: ' + [Runtime.InteropServices.Marshal]::GetLastWin32Error()) }; Start-Sleep -Milliseconds 200 } finally { [void][ServerDockConsoleSignal]::SetConsoleCtrlHandler($handler,$false); [void][ServerDockConsoleSignal]::FreeConsole() }`;
+}
+
+export function windowsConsoleLaunchCommand(executable: string, args: string[]) {
+  const quote = (argument: string) => {
+    if (/["&|<>^%!\r\n]/.test(argument))
+      throw new Error("O comando Enshrouded contém caracteres que não podem ser passados com segurança ao cmd.exe.");
+    return '"' + argument + '"';
+  };
+  const command = 'start "" /wait /min ' + [executable, ...args].map(quote).join(" ");
+  return {
+    file: process.env["ComSpec"] ?? "cmd.exe",
+    args: ["/d", "/s", "/c", command],
+    verbatim: true,
+  };
 }
 
 export class EnshroudedAdapter implements GameAdapter {
@@ -173,8 +190,8 @@ export class EnshroudedAdapter implements GameAdapter {
 
   async shutdown(_server: ServerConfig, pid?: number): Promise<boolean> {
     if (process.platform !== "win32" || !pid || !Number.isInteger(pid)) return false;
-    // CTRL_BREAK_EVENT targets the server's attached console group. Node's SIGINT on
-    // Windows maps to abrupt termination, so it is intentionally not used.
+    // Enshrouded handles CTRL_BREAK_EVENT as a graceful shutdown. Its dedicated
+    // console is attached, and the helper consumes its own broadcast event.
     try {
       await execFile(
         "powershell.exe",
@@ -182,8 +199,18 @@ export class EnshroudedAdapter implements GameAdapter {
         { timeout: 5000, windowsHide: true },
       );
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      const details =
+        error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string"
+          ? error.stderr.trim()
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      throw new Error(
+        details
+          ? `Falha ao enviar CTRL+BREAK ao processo ${pid}: ${details}`
+          : `Falha ao enviar CTRL+BREAK ao processo ${pid}.`,
+      );
     }
   }
 
