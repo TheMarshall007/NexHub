@@ -131,6 +131,22 @@ $timer.Add_Tick({
         $script:ActionProcess = $null
         $script:ActionStartedAt = $null
         $actionSucceeded = $exitCode -eq 0
+        if ($script:ActionName -eq 'desligar o controlador') {
+            $controllerStopped = -not (Test-Path -LiteralPath $script:PidPath)
+            if (-not $controllerStopped) {
+                try {
+                    $record = Get-Content -LiteralPath $script:PidPath -Raw | ConvertFrom-Json
+                    $controllerPid = [int]$record.pid
+                    if ($controllerPid -gt 0) {
+                        $controllerStopped = -not (Get-Process -Id $controllerPid -ErrorAction SilentlyContinue)
+                    }
+                } catch { $controllerStopped = $false }
+            }
+            if ($controllerStopped) {
+                $actionSucceeded = $true
+                Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue
+            }
+        }
         if (-not $actionSucceeded -and $script:ActionName -eq 'abrir o painel' -and $output -match 'NexHost admin panel opened in your browser\.') {
             # open-nexhost.ps1 writes this only after the local HTTP panel responds.
             $actionSucceeded = $true
