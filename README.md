@@ -90,6 +90,8 @@ A avaliação de memória mostra RAM livre, memória estimada para a inicializa�
 
 ## Processo do jogo separado do bot
 
+Project Zomboid e Enshrouded iniciados manualmente antes do NexHost podem ser adotados quando um único processo corresponde exatamente ao executável e à configuração cadastrada e a verificação específica do adaptador confirma disponibilidade (RCON autenticado para PZ; Steam A2S para Enshrouded). A adoção cria a sessão gerenciada persistente. Processos ambíguos ou sem confirmação confiável continuam bloqueados. Verificações de memória e portas impedem novas inicializações; não impedem assumir um processo já identificado e validado.
+
 Processos que não dependem de um canal stdin do NexHost são iniciados destacados no Windows. Fechar ou reiniciar o bot/painel não envia `save`, `quit` nem encerra esses processos. O NexHost grava PID e hash da configuração no SQLite; na próxima inicialização, reassocia somente após validar PID, comando e configuração. Se a identificação for ambígua ou indisponível, mantém o bloqueio contra inicialização duplicada.
 
 Project Zomboid com RCON configurado pode ser desligado após a reassociação; o adaptador envia `save` e `quit` e aguarda o processo terminar. Servidores genéricos que dependem de `shutdownInput` permanecem ligados ao processo do NexHost para preservar esse canal de encerramento. A saída padrão de processos destacados não é capturada pelo bot; consulte os logs próprios do jogo.

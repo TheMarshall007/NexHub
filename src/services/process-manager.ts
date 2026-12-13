@@ -174,7 +174,20 @@ export class ProcessManager {
         continue;
       }
       const candidate = savedIdentity && matchesConfiguredProcess(server, savedIdentity) ? savedIdentity : undefined;
-      const adoptable = candidate ?? (!saved && activeSession && matches.length === 1 ? matches[0] : undefined);
+      const sessionCandidate = !saved && activeSession && matches.length === 1 ? matches[0] : undefined;
+      let externalCandidate: ProcessIdentity | undefined;
+      if (
+        !saved &&
+        !activeSession &&
+        matches.length === 1 &&
+        (server.adapter === "project-zomboid" || server.adapter === "enshrouded")
+      ) {
+        const adapter = this.adapters.get(server.adapter);
+        if (adapter?.capabilitiesFor(server).readinessProbe && (await adapter.checkReadiness(server)).ready) {
+          externalCandidate = matches[0];
+        }
+      }
+      const adoptable = candidate ?? sessionCandidate ?? externalCandidate;
       if (adoptable && ambiguousPids.has(adoptable.pid)) {
         this.reconciliationBlockers.set(
           server.id,
@@ -196,7 +209,12 @@ export class ProcessManager {
         this.repository.setManagedProcess(server.id, adoptable.pid, hash, startedAt);
         const sessionId =
           activeSession ??
-          this.repository.startSession(server.id, "reassocia\u00e7\u00e3o ap\u00f3s rein\u00edcio do NexHost");
+          this.repository.startSession(
+            server.id,
+            externalCandidate
+              ? "ado\u00e7\u00e3o de processo iniciado manualmente"
+              : "reassocia\u00e7\u00e3o ap\u00f3s rein\u00edcio do NexHost",
+          );
         this.sessions.set(server.id, sessionId);
         this.processes.set(server.id, { pid: adoptable.pid, configHash: hash });
         this.reconciliationBlockers.delete(server.id);
@@ -214,7 +232,7 @@ export class ProcessManager {
           server.id,
           matches.length > 1
             ? `Foram encontrados ${matches.length} processos compat\u00edveis; n\u00e3o foi poss\u00edvel identificar a inst\u00e2ncia com seguran\u00e7a.`
-            : `O processo ${matches[0]!.pid} corresponde ao cadastro, mas n\u00e3o existe sess\u00e3o persistida que autorize reassoci\u00e1-lo.`,
+            : `O processo ${matches[0]!.pid} corresponde ao cadastro, mas n\u00e3o h\u00e1 sess\u00e3o anterior nem confirma\u00e7\u00e3o de disponibilidade do adaptador para adot\u00e1-lo.`,
         );
         continue;
       }
@@ -264,6 +282,8 @@ export class ProcessManager {
     const assessments = await Promise.all(
       servers.map(async (server) => {
         const blockers: string[] = [];
+        const matchingProcesses = processes ? findConfiguredProcesses(server, processes) : [];
+        const alreadyRunning = this.isManaged(server.id) || matchingProcesses.length > 0;
         if (!server.enabled) blockers.push("Cadastro desabilitado.");
         if (server.state !== "OFFLINE" && server.state !== "ERROR" && server.state !== "UNKNOWN")
           blockers.push(`Estado ${server.state} não permite iniciar até reconciliação local.`);
@@ -278,7 +298,7 @@ export class ProcessManager {
         if (reconciliationBlocker) blockers.push(reconciliationBlocker);
 
         if (processes) {
-          for (const match of findConfiguredProcesses(server, processes)) {
+          for (const match of matchingProcesses) {
             blockers.push(
               `O processo ${match.pid} corresponde a esta configuração; a instância já pode estar em execução.`,
             );
@@ -306,6 +326,7 @@ export class ProcessManager {
               );
           }
           try {
+            if (alreadyRunning) continue;
             const probe = await this.portProbe(binding.protocol, binding.port);
             if (!probe.available)
               blockers.push(
@@ -329,7 +350,12 @@ export class ProcessManager {
         }
         if (server.adapter === "project-zomboid" && server.rconPort && server.rconPasswordEnv) {
           const adapter = this.adapters.get(server.adapter);
-          if (process.env[server.rconPasswordEnv] && adapter && (await adapter.checkReadiness(server)).ready)
+          if (
+            !alreadyRunning &&
+            process.env[server.rconPasswordEnv] &&
+            adapter &&
+            (await adapter.checkReadiness(server)).ready
+          )
             blockers.push("RCON autenticado respondeu para esta configuração; a instância já está em execução.");
         }
 
@@ -353,16 +379,16 @@ export class ProcessManager {
           minimumFreeDiskMb: config.minFreeDiskGb * 1024,
         };
         if (hostError) blockers.push(hostError);
-        else if (resources.remainingAfterStartMb < resources.minimumFreeMemoryMb)
+        else if (!alreadyRunning && resources.remainingAfterStartMb < resources.minimumFreeMemoryMb)
           blockers.push(
             `Memória insuficiente: ${resources.freeMemoryMb} MB livres − ${resources.reservedForStartupMb} MB reservados − ${resources.requestedRamMb} MB desta instância = ${resources.remainingAfterStartMb} MB; mínimo livre: ${resources.minimumFreeMemoryMb} MB.`,
           );
-        if (!hostError && resources.freeDiskMb < resources.minimumFreeDiskMb)
+        if (!hostError && !alreadyRunning && resources.freeDiskMb < resources.minimumFreeDiskMb)
           blockers.push(
             `Espaço em disco insuficiente: ${resources.freeDiskMb} MB livres; mínimo configurado: ${resources.minimumFreeDiskMb} MB.`,
           );
         const activeOthers = this.activeCount + [...this.pendingStarts].filter((id) => id !== server.id).length;
-        if (activeOthers >= config.maxServers)
+        if (!alreadyRunning && activeOthers >= config.maxServers)
           blockers.push(`Limite de ${config.maxServers} servidores ativos ou inicializando atingido.`);
         return [server.id, { blockers: [...new Set(blockers)], resources }] as [string, ServerStartAssessment];
       }),
