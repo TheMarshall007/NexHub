@@ -2,7 +2,10 @@ param([switch]$ConfirmedFromTray)
 
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
-$PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
+$dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
+. $dataDirectoryScript
+$DataDirectory = Get-NexHostDataDirectory -ProjectRoot $ProjectRoot
+$PidPath = Join-Path $DataDirectory 'serverdock.pid'
 if (-not (Test-Path -LiteralPath $PidPath)) {
     Write-Output 'NexHost não possui arquivo PID ativo.'
     exit 0

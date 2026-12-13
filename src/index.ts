@@ -34,7 +34,7 @@ async function acquireInstanceLock(): Promise<() => Promise<void>> {
       oldPid = await readLockPid();
     } catch {
       throw new Error(
-        "O arquivo de instância do NexHost não pôde ser validado. Confira data/serverdock.pid manualmente.",
+        `O arquivo de instância do NexHost não pôde ser validado. Confira ${path.join(config.dataDir, "serverdock.pid")} manualmente.`,
       );
     }
     const isAlive = (pid: number) => {

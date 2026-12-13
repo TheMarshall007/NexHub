@@ -5,9 +5,12 @@ Set-Location -LiteralPath $ProjectRoot
 
 $EntryPoint = Join-Path $ProjectRoot 'dist\index.js'
 $StartScript = Join-Path $PSScriptRoot 'start.ps1'
-$PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
+$dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
+. $dataDirectoryScript
+$DataDirectory = Get-NexHostDataDirectory -ProjectRoot $ProjectRoot
+$PidPath = Join-Path $DataDirectory 'serverdock.pid'
 $LogOrganizer = Join-Path $PSScriptRoot 'organize-logs.ps1'
-& $LogOrganizer -ProjectRoot $ProjectRoot
+& $LogOrganizer -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory
 $Port = 3210
 $EnvPath = Join-Path $ProjectRoot '.env'
 
@@ -33,7 +36,7 @@ if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
         # Stale PID: the normal startup path will validate it before removing it.
     }
     catch {
-        throw 'Saved process state could not be validated. Check data\serverdock.pid before starting.'
+        throw "Saved process state could not be validated. Check $PidPath before starting."
     }
 }
 
@@ -93,7 +96,7 @@ if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
         # Stale PID: the official startup script validates and safely removes it.
     }
     catch {
-        throw 'Saved process state could not be validated. Check data\serverdock.pid before starting.'
+        throw "Saved process state could not be validated. Check $PidPath before starting."
     }
 }
 
@@ -137,7 +140,7 @@ if (-not $Ready) {
         }
     }
 
-    $LogDirectory = Join-Path $ProjectRoot 'data\logs\nexhost\controller'
+    $LogDirectory = Join-Path $DataDirectory 'logs\nexhost\controller'
     $LatestErrorLog = Get-ChildItem -LiteralPath $LogDirectory -Filter 'controller-*.stderr.log' -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
@@ -153,9 +156,9 @@ if (-not $Ready) {
     }
 
     if ($ProcessStillRunning) {
-        throw "NexHost process is still running, but the admin panel did not respond on 127.0.0.1:$Port. Review data\logs\nexhost\controller and .env."
+        throw "NexHost process is still running, but the admin panel did not respond on 127.0.0.1:$Port. Review $LogDirectory and .env."
     }
-    throw 'NexHost exited before the admin panel became available. Review the startup output above and data\logs\nexhost\controller.'
+    throw "NexHost exited before the admin panel became available. Review the startup output above and $LogDirectory."
 }
 
 Start-Process "http://127.0.0.1:$Port/"

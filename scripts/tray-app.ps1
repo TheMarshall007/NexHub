@@ -8,8 +8,11 @@ $mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, 'Loca
 if (-not $mutex.WaitOne(0, $false)) { exit 0 }
 
 $script:ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
+$dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
+. $dataDirectoryScript
+$script:DataDirectory = Get-NexHostDataDirectory -ProjectRoot $script:ProjectRoot
 $logOrganizer = Join-Path $PSScriptRoot 'organize-logs.ps1'
-& $logOrganizer -ProjectRoot $script:ProjectRoot
+& $logOrganizer -ProjectRoot $script:ProjectRoot -DataDirectory $script:DataDirectory
 $script:ActionProcess = $null
 $script:ActionName = ''
 $script:ActionStartedAt = $null
@@ -20,8 +23,8 @@ $script:ActionControllerStartedAt = ''
 $script:ActionFailureDetail = ''
 $script:ActionErrorLog = ''
 $script:ActionOutputLog = ''
-$script:PidPath = Join-Path $script:ProjectRoot 'data\serverdock.pid'
-$script:ShutdownLogPath = Join-Path $script:ProjectRoot 'data\logs\nexhost\tray\shutdown.jsonl'
+$script:PidPath = Join-Path $script:DataDirectory 'serverdock.pid'
+$script:ShutdownLogPath = Join-Path $script:DataDirectory 'logs\nexhost\tray\shutdown.jsonl'
 $script:NodePath = (Get-Command node.exe -ErrorAction Stop).Source
 $diagnosticsPath = Join-Path $PSScriptRoot 'tray-shutdown-diagnostics.ps1'
 . $diagnosticsPath
@@ -110,7 +113,7 @@ function Start-NexHostAction {
     $script:ActionControllerPid = $null
     $script:ActionControllerStartedAt = ''
     $script:ActionFailureDetail = ''
-    $logDir = Join-Path $script:ProjectRoot 'data\logs\nexhost\tray'
+    $logDir = Join-Path $script:DataDirectory 'logs\nexhost\tray'
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $script:ActionOutputLog = Join-Path $logDir "tray-action-$stamp.stdout.log"
@@ -140,7 +143,7 @@ function Start-NexHostAction {
             Write-ShutdownEvent -EventName 'shutdown_result' -Result $result -ControllerState $controllerState -Detail $detail
             $script:ActionStartedAt = $null
             $script:ActionName = ''
-            [System.Windows.Forms.MessageBox]::Show("$detail`r`nConsulte data\logs\nexhost\tray\shutdown.jsonl.", 'NexHost', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("$detail`r`nConsulte $script:ShutdownLogPath.", 'NexHost', 'OK', 'Error') | Out-Null
             return
         }
         throw
@@ -198,7 +201,7 @@ $timer.Add_Tick({
             $script:ActionName = ''
             $script:ActionFailureDetail = $timeoutMessage
             [System.Windows.Forms.MessageBox]::Show(
-                "$timeoutMessage`r`nConsulte data\logs\nexhost\tray\shutdown.jsonl para ver o evento detalhado.",
+                "$timeoutMessage`r`nConsulte $script:ShutdownLogPath para ver o evento detalhado.",
                 'NexHost',
                 'OK',
                 $(if ($controllerState -eq 'stopped') { 'Warning' } else { 'Error' })
@@ -217,7 +220,7 @@ $timer.Add_Tick({
             $controllerState = Get-ActionControllerState
             $outcome = Resolve-NexHostShutdownResult -ControllerState $controllerState
             $actionSucceeded = $outcome.Succeeded
-            $script:ActionFailureDetail = if ($actionSucceeded) { '' } else { "$($outcome.Detail) Consulte data\logs\nexhost\tray\shutdown.jsonl." }
+            $script:ActionFailureDetail = if ($actionSucceeded) { '' } else { "$($outcome.Detail) Consulte $script:ShutdownLogPath." }
             Write-ShutdownEvent -EventName 'shutdown_result' -Result $outcome.Result -ControllerState $controllerState -Detail $outcome.Detail -HelperExitCode $exitCode
             if ($controllerState -eq 'stopped') { Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue }
         }
@@ -230,7 +233,7 @@ $timer.Add_Tick({
         if (-not $actionSucceeded) {
             $detail = if ($script:ActionFailureDetail) { $script:ActionFailureDetail } else { ($errors + "`r`n" + $output).Trim() }
             if ($detail.Length -gt 1800) { $detail = $detail.Substring($detail.Length - 1800) }
-            [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte data\logs\nexhost\tray.`r`n$detail", 'NexHost', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte $script:ActionErrorLog.`r`n$detail", 'NexHost', 'OK', 'Error') | Out-Null
         } elseif ($script:ActionName -eq 'desligar o controlador') {
             $script:Form.Close()
             return

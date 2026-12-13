@@ -1,8 +1,16 @@
-param([Parameter(Mandatory = $true)][string]$ProjectRoot)
+param(
+    [Parameter(Mandatory = $true)][string]$ProjectRoot,
+    [string]$DataDirectory
+)
 
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
-$LogRoot = Join-Path $ProjectRoot 'data\logs'
+$dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
+. $dataDirectoryScript
+if ([string]::IsNullOrWhiteSpace($DataDirectory)) { $DataDirectory = Get-NexHostDataDirectory -ProjectRoot $ProjectRoot }
+$DataDirectory = [System.IO.Path]::GetFullPath($DataDirectory)
+$LogRoot = Join-Path $DataDirectory 'logs'
+$LegacyLogRoot = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'data\logs'))
 $ControllerDirectory = Join-Path $LogRoot 'nexhost\controller'
 $TrayDirectory = Join-Path $LogRoot 'nexhost\tray'
 $ServerDirectory = Join-Path $LogRoot 'servers'
@@ -26,37 +34,44 @@ function Test-ContainsBootstrapToken([string]$FilePath) {
     }
 }
 
-foreach ($file in Get-ChildItem -LiteralPath $LogRoot -File -ErrorAction SilentlyContinue) {
-    $destinationDirectory = $null
-    $destinationName = $file.Name
-    if ($file.Name -match '^serverdock-\d{8}-\d{6}\.(stdout|stderr)\.log$') {
-        $destinationDirectory = $ControllerDirectory
-        $destinationName = $file.Name -replace '^serverdock-', 'controller-'
-    }
-    elseif ($file.Name -match '^tray-\d{8}-\d{6}\.(stdout|stderr)\.log$') {
-        $destinationDirectory = $TrayDirectory
-        $destinationName = $file.Name -replace '^tray-', 'tray-action-'
-    }
-    elseif ($file.Name -eq 'tray-shutdown.jsonl') {
-        $destinationDirectory = $TrayDirectory
-        $destinationName = 'shutdown.jsonl'
+    $sourceRoots = @($LogRoot)
+    if (-not [string]::Equals($LegacyLogRoot, $LogRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $sourceRoots += $LegacyLogRoot
     }
 
-    if ($null -eq $destinationDirectory) { continue }
-    if (Test-ContainsBootstrapToken -FilePath $file.FullName) {
-        Write-Warning "Log legado preservado no local original por segurança: $($file.Name)"
-        continue
-    }
+    foreach ($sourceRoot in $sourceRoots) {
+        foreach ($file in Get-ChildItem -LiteralPath $sourceRoot -File -ErrorAction SilentlyContinue) {
+            $destinationDirectory = $null
+            $destinationName = $file.Name
+            if ($file.Name -match '^serverdock-\d{8}-\d{6}\.(stdout|stderr)\.log$') {
+                $destinationDirectory = $ControllerDirectory
+                $destinationName = $file.Name -replace '^serverdock-', 'controller-'
+            }
+            elseif ($file.Name -match '^tray-\d{8}-\d{6}\.(stdout|stderr)\.log$') {
+                $destinationDirectory = $TrayDirectory
+                $destinationName = $file.Name -replace '^tray-', 'tray-action-'
+            }
+            elseif ($file.Name -eq 'tray-shutdown.jsonl') {
+                $destinationDirectory = $TrayDirectory
+                $destinationName = 'shutdown.jsonl'
+            }
 
-    $destination = Join-Path $destinationDirectory $destinationName
-    if (Test-Path -LiteralPath $destination) {
-        Write-Warning "Log legado preservado porque o destino já existe: $($file.Name)"
-        continue
+            if ($null -eq $destinationDirectory) { continue }
+            if (Test-ContainsBootstrapToken -FilePath $file.FullName) {
+                Write-Warning "Log legado preservado no local original por segurança: $($file.Name)"
+                continue
+            }
+
+            $destination = Join-Path $destinationDirectory $destinationName
+            if (Test-Path -LiteralPath $destination) {
+                Write-Warning "Log legado preservado porque o destino já existe: $($file.Name)"
+                continue
+            }
+            try {
+                Move-Item -LiteralPath $file.FullName -Destination $destination -ErrorAction Stop
+            }
+            catch {
+                Write-Warning "Não foi possível organizar o log $($file.Name); ele foi mantido no local original."
+            }
+        }
     }
-    try {
-        Move-Item -LiteralPath $file.FullName -Destination $destination -ErrorAction Stop
-    }
-    catch {
-        Write-Warning "Não foi possível organizar o log $($file.Name); ele foi mantido no local original."
-    }
-}

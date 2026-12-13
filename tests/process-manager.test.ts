@@ -1,9 +1,13 @@
 import path from "node:path";
+import os from "node:os";
+import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import Database from "better-sqlite3";
+import type { ServerRepository as ServerRepositoryType } from "../src/db/server-repository.js";
+import type { ProcessManagerOptions } from "../src/services/process-manager.js";
 
 const fixtureRoot = path.resolve("tests/fixtures");
 process.env["ALLOWED_SERVER_ROOTS"] = fixtureRoot;
@@ -13,6 +17,15 @@ const { ServerRepository } = await import("../src/db/server-repository.js");
 const { ProcessManager, effectiveShutdownTimeoutSeconds } = await import("../src/services/process-manager.js");
 const databases: Database.Database[] = [];
 const spawnedPids: number[] = [];
+const testLogDirectory = path.join(os.tmpdir(), `nexhost-process-manager-tests-${process.pid}`);
+
+function makeProcessManager(repository: ServerRepositoryType, options: ProcessManagerOptions = {}) {
+  return new ProcessManager(repository, { ...options, logDataDirectory: testLogDirectory });
+}
+
+afterAll(async () => {
+  await rm(testLogDirectory, { recursive: true, force: true });
+});
 
 afterEach(() => {
   for (const pid of spawnedPids.splice(0)) {
@@ -56,7 +69,7 @@ describe("managed process launch", () => {
       workingDirectory: server.workingDirectory,
     };
     const processInspector = vi.fn(async () => []);
-    const manager = new ProcessManager(repository, { processInspector });
+    const manager = makeProcessManager(repository, { processInspector });
     const launcher = Object.assign(new EventEmitter(), {
       pid: 765431,
       exitCode: null,
@@ -110,7 +123,7 @@ describe("managed process launch", () => {
       workingDirectory: server.workingDirectory,
     };
     let inspection = 0;
-    const manager = new ProcessManager(repository, {
+    const manager = makeProcessManager(repository, {
       processInspector: vi.fn(async () => (inspection++ === 0 ? [launcherIdentity] : [launcherIdentity, gameIdentity])),
     });
     const child = Object.assign(new EventEmitter(), {
@@ -171,7 +184,7 @@ describe("managed process launch", () => {
         )
         .digest("hex");
       let inspections = 0;
-      const manager = new ProcessManager(repository, {
+      const manager = makeProcessManager(repository, {
         processInspector: async () => (inspections++ === 0 ? [identity] : []),
       });
       const managed = manager as unknown as {
@@ -217,7 +230,7 @@ describe("managed process launch", () => {
       monitoringPort: 49281,
       startupTimeoutSeconds: 5,
     });
-    const manager = new ProcessManager(repository, { processInspector: async () => [] });
+    const manager = makeProcessManager(repository, { processInspector: async () => [] });
     try {
       await manager.start(repository.get("fixture-server")!, "test-user");
       expect(repository.get("fixture-server")?.state).toBe("OFFLINE");
@@ -241,7 +254,7 @@ describe("managed process launch", () => {
       executablePath: path.join(fixtureRoot, "exit-check.cmd"),
       workingDirectory: fixtureRoot,
     });
-    const manager = new ProcessManager(repository, { processInspector: async () => [] });
+    const manager = makeProcessManager(repository, { processInspector: async () => [] });
     await expect(manager.start(repository.get("portless-server")!, "test-user")).resolves.toBeUndefined();
     for (let attempt = 0; attempt < 20 && repository.get("portless-server")?.state !== "OFFLINE"; attempt += 1)
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -262,14 +275,14 @@ describe("managed process launch", () => {
       workingDirectory: fixtureRoot,
       startupTimeoutSeconds: 5,
     });
-    const original = new ProcessManager(repository, { processInspector: async () => [] });
+    const original = makeProcessManager(repository, { processInspector: async () => [] });
     await original.start(repository.get("persistent-fixture")!, "test-user");
     const saved = repository.getManagedProcess("persistent-fixture");
     expect(saved?.pid).toBeGreaterThan(0);
     spawnedPids.push(saved!.pid);
 
     repository.markUnknownAfterRestart();
-    const reattached = new ProcessManager(repository, {
+    const reattached = makeProcessManager(repository, {
       processInspector: async () => [
         {
           pid: saved!.pid,
@@ -305,7 +318,7 @@ describe("managed process launch", () => {
       estimatedRamMb: 128,
     });
     repository.setState("unknown-server", "UNKNOWN");
-    const manager = new ProcessManager(repository, {
+    const manager = makeProcessManager(repository, {
       processInspector: async () => [],
       portProbe: async () => ({ available: true }),
     });
@@ -330,7 +343,7 @@ describe("managed process launch", () => {
       estimatedRamMb: 128,
     });
     repository.setState("stale-running-fixture", "RUNNING");
-    const manager = new ProcessManager(repository, { processInspector: async () => [] });
+    const manager = makeProcessManager(repository, { processInspector: async () => [] });
 
     await manager.reconcilePersistedProcesses();
 
@@ -355,7 +368,7 @@ describe("managed process launch", () => {
       estimatedRamMb: 128,
     });
     const probes: string[] = [];
-    const manager = new ProcessManager(repository, {
+    const manager = makeProcessManager(repository, {
       processInspector: async () => [],
       portProbe: async (protocol, port) => {
         probes.push(`${protocol}:${port}`);
@@ -387,7 +400,7 @@ describe("managed process launch", () => {
     };
     repository.add({ id: "pz-one", name: "PZ one", ...shared });
     repository.add({ id: "pz-two", name: "PZ two", ...shared, gamePort: 16262 });
-    const manager = new ProcessManager(repository, {
+    const manager = makeProcessManager(repository, {
       processInspector: async () => [],
       portProbe: async () => ({ available: true }),
     });
@@ -414,7 +427,7 @@ describe("managed process launch", () => {
     });
     const server = repository.get("identified-server")!;
     repository.setState(server.id, "UNKNOWN");
-    const unknownManager = new ProcessManager(repository, {
+    const unknownManager = makeProcessManager(repository, {
       processInspector: async () => {
         throw new Error("permission denied");
       },
@@ -423,7 +436,7 @@ describe("managed process launch", () => {
       (await unknownManager.getStartAssessments([repository.get(server.id)!])).get(server.id)?.blockers.join(" "),
     ).toContain("verificar os processos existentes");
 
-    const processManager = new ProcessManager(repository, {
+    const processManager = makeProcessManager(repository, {
       processInspector: async () => [
         {
           pid: 9001,
@@ -453,7 +466,7 @@ describe("managed process launch", () => {
       estimatedRamMb: 262144,
     });
     const server = repository.get("large-server")!;
-    const manager = new ProcessManager(repository, { processInspector: async () => [] });
+    const manager = makeProcessManager(repository, { processInspector: async () => [] });
     const assessment = (await manager.getStartAssessments([server])).get(server.id)!;
     expect(assessment.blockers.join(" ")).toContain("Memória insuficiente");
     expect(assessment.resources.requestedRamMb).toBe(262144);
@@ -502,14 +515,14 @@ describe("managed process launch", () => {
       workingDirectory: ensh.workingDirectory,
     };
     const options = { portProbe: async () => ({ available: true }) };
-    const noProcesses = new ProcessManager(repository, {
+    const noProcesses = makeProcessManager(repository, {
       ...options,
       processInspector: async () => [],
     });
     const bothIdle = await noProcesses.getStartAssessments([pz, ensh]);
     expect(bothIdle.get(pz.id)?.blockers).toEqual([]);
     expect(bothIdle.get(ensh.id)?.blockers).toEqual([]);
-    const withPzRunning = new ProcessManager(repository, {
+    const withPzRunning = makeProcessManager(repository, {
       ...options,
       processInspector: async () => [pzProcess],
     });
@@ -519,7 +532,7 @@ describe("managed process launch", () => {
     const pzOwnAssessment = (await withPzRunning.getStartAssessments([pz])).get(pz.id)!;
     expect(pzOwnAssessment.blockers.join(" ")).toContain("pode corresponder");
 
-    const withEnshRunning = new ProcessManager(repository, {
+    const withEnshRunning = makeProcessManager(repository, {
       ...options,
       processInspector: async () => [enshProcess],
     });
