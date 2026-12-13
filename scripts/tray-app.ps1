@@ -65,7 +65,13 @@ $stopItem.Add_Click({
         Start-NexHostAction -Name 'desligar o controlador' -ScriptName 'stop.ps1' -ConfirmedStop
     }
 })
-$exitItem.Add_Click({ $script:Form.Close() })
+$exitItem.Add_Click({
+    if ($script:ActionProcess -and -not $script:ActionProcess.HasExited -and $script:ActionName -eq 'desligar o controlador') {
+        [System.Windows.Forms.MessageBox]::Show('A solicitação de desligamento está em andamento. Aguarde a confirmação antes de sair da bandeja.', 'NexHost', 'OK', 'Information') | Out-Null
+        return
+    }
+    $script:Form.Close()
+})
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.Add_Tick({
@@ -85,6 +91,9 @@ $timer.Add_Tick({
             $detail = ($errors + "`r`n" + $output).Trim()
             if ($detail.Length -gt 1800) { $detail = $detail.Substring($detail.Length - 1800) }
             [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte data\logs.`r`n$detail", 'NexHost', 'OK', 'Error') | Out-Null
+        } elseif ($script:ActionName -eq 'desligar o controlador') {
+            $script:Form.Close()
+            return
         }
     }
 

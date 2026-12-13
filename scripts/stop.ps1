@@ -35,5 +35,14 @@ if (-not $ConfirmedFromTray) {
     if ($Answer -cne 'STOP') { Write-Output 'Cancelado.'; exit 0 }
 }
 Stop-Process -Id $ProcessId -Confirm:$false
-Wait-Process -Id $ProcessId -Timeout 15 -ErrorAction SilentlyContinue
+$Deadline = (Get-Date).AddSeconds(15)
+do {
+    $RemainingProcess = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (-not $RemainingProcess) { break }
+    Start-Sleep -Milliseconds 250
+} while ((Get-Date) -lt $Deadline)
+
+if ($RemainingProcess) {
+    throw "The NexHost controller (PID $ProcessId) is still running after 15 seconds. No game server was stopped."
+}
 Write-Output 'Solicitação de encerramento do bot enviada. Servidores de jogos não foram encerrados.'
