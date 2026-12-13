@@ -45,4 +45,14 @@ do {
 if ($RemainingProcess) {
     throw "The NexHost controller (PID $ProcessId) is still running after 15 seconds. No game server was stopped."
 }
+
+try {
+    $CurrentLock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
+    if ([int]$CurrentLock.pid -eq $ProcessId -and [string]$CurrentLock.startedAt -eq [string]$Lock.startedAt) {
+        Remove-Item -LiteralPath $PidPath -Force
+    }
+} catch {
+    # The controller is confirmed stopped. A stale PID file is safe to clean
+    # on the next launch if this best-effort cleanup fails.
+}
 Write-Output 'Solicitação de encerramento do bot enviada. Servidores de jogos não foram encerrados.'
