@@ -6,6 +6,7 @@ import { ProcessManager } from "./services/process-manager.js";
 import { createBot } from "./discord/bot.js";
 import { config } from "./config.js";
 import { logger } from "./logging/logger.js";
+import { prepareServerLogFolder } from "./logging/server-logs.js";
 import { ServerService } from "./services/server-service.js";
 import { startAdminApi } from "./web/admin-api.js";
 import type { Client } from "discord.js";
@@ -88,6 +89,13 @@ async function main(): Promise<void> {
   try {
     releaseLock = await acquireInstanceLock();
     const repository = new ServerRepository(database);
+    for (const server of repository.list()) {
+      try {
+        prepareServerLogFolder(server);
+      } catch (error) {
+        logger.warn({ serverId: server.id, err: error }, "Falha ao preparar pasta de logs do servidor");
+      }
+    }
     repository.markUnknownAfterRestart();
     const roots = () => repository.getSetting<string[]>("allowedServerRoots") ?? config.allowedServerRoots;
     const service = new ServerService(repository, roots);

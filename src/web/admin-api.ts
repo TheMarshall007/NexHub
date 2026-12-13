@@ -14,7 +14,7 @@ import { normalizeUserPath } from "../security/paths.js";
 import { ProcessManager } from "../services/process-manager.js";
 import type { ServerStartAssessment } from "../services/process-manager.js";
 import { ServerService } from "../services/server-service.js";
-import { initializeWebToken, loadWebAuth } from "./auth.js";
+import { loadWebAuth } from "./auth.js";
 import { z } from "zod";
 
 declare module "@fastify/secure-session" {
@@ -404,10 +404,13 @@ const loginFailures = new Map<string, { failures: number; windowStarted: number;
 
 export async function startAdminApi(options: AdminApiOptions): Promise<FastifyInstance> {
   const dataDir = options.dataDir ?? config.dataDir;
-  const initialToken = await initializeWebToken(dataDir);
-  if (initialToken) {
-    console.log("NexHost local admin token (shown once; save it securely):");
-    console.log(initialToken);
+  try {
+    await access(path.join(dataDir, "web-admin-auth.json"));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new Error("Token local não configurado. Execute npm.cmd run setup antes de iniciar o NexHost.");
+    }
+    throw error;
   }
   const app = await buildAdminApi(options);
   await app.listen({ host: "127.0.0.1", port: options.port ?? config.webAdminPort });

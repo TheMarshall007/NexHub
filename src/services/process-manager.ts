@@ -14,6 +14,7 @@ import { ServerRepository } from "../db/server-repository.js";
 import { resolveAuthorizedPath } from "../security/paths.js";
 import { probeLocalPort, type LocalPortProbe, type PortProtocol } from "../security/local-port.js";
 import { logger } from "../logging/logger.js";
+import { prepareServerLogFolder, writeServerLog } from "../logging/server-logs.js";
 import {
   matchesConfiguredProcess,
   findConfiguredProcesses,
@@ -463,6 +464,11 @@ export class ProcessManager {
   }
 
   private async startUnlocked(server: ServerRecord, actorId: string | null): Promise<void> {
+    try {
+      prepareServerLogFolder(server);
+    } catch (error) {
+      logger.warn({ serverId: server.id, err: error }, "Pasta de logs do servidor indisponível");
+    }
     if (!server.enabled) throw new Error("Cadastro desabilitado.");
     if (this.repository.get(server.id)?.state === "UNKNOWN") this.setState(server.id, "OFFLINE");
     this.reservations.set(server.id, server.estimatedRamMb);
@@ -483,12 +489,14 @@ export class ProcessManager {
         env: this.childEnvironment(server),
       });
     } catch (error) {
+      writeServerLog(server.id, "error", "Falha ao iniciar processo do servidor", { err: error });
       this.reservations.delete(server.id);
       this.setState(server.id, "ERROR");
       throw error;
     }
 
     if (child.pid === undefined) {
+      writeServerLog(server.id, "error", "O Windows não retornou o PID do processo");
       this.reservations.delete(server.id);
       this.setState(server.id, "ERROR");
       child.kill();
@@ -499,6 +507,7 @@ export class ProcessManager {
       try {
         managedPid = await this.waitForEnshroudedPid(child, server, server.startupTimeoutSeconds * 1000);
       } catch (error) {
+        writeServerLog(server.id, "error", "Falha ao identificar o processo do Enshrouded", { err: error });
         this.reservations.delete(server.id);
         this.setState(server.id, "ERROR");
         throw error;
@@ -510,13 +519,13 @@ export class ProcessManager {
     if (server.adapter === "enshrouded") (this.adapters.get(server.adapter) as EnshroudedAdapter).noteStarted(server);
     this.sessions.set(server.id, this.repository.startSession(server.id, "manual ou solicitação Discord"));
     this.repository.audit("server.start.requested", server.id, actorId);
-    logger.info(
-      { serverId: server.id, pid: managedPid, ...(managedPid !== child.pid ? { supervisorPid: child.pid } : {}) },
-      "Servidor dedicado iniciado",
-    );
+    writeServerLog(server.id, "info", "Servidor dedicado iniciado", {
+      pid: managedPid,
+      ...(managedPid !== child.pid ? { supervisorPid: child.pid } : {}),
+    });
     this.captureOutput(server, child);
     child.once("error", (error) => {
-      logger.error({ serverId: server.id, err: error }, "Falha ao criar processo do servidor");
+      writeServerLog(server.id, "error", "Falha ao criar processo do servidor", { err: error });
       this.reservations.delete(server.id);
       this.repository.clearManagedProcess(server.id);
       const session = this.sessions.get(server.id);
@@ -540,7 +549,7 @@ export class ProcessManager {
           ? "OFFLINE"
           : "ERROR",
       );
-      logger.info({ serverId: server.id, code, signal }, "Processo do servidor finalizado");
+      writeServerLog(server.id, "info", "Processo do servidor finalizado", { code, signal });
     });
     if (detached) child.unref();
 
@@ -594,6 +603,7 @@ export class ProcessManager {
         "A instância foi reassociada após reiniciar o NexHost, mas o canal stdin não pode ser recuperado. O processo foi preservado.",
       );
     this.setState(server.id, "STOPPING");
+    writeServerLog(server.id, "info", "Solicitação de desligamento enviada", { pid: managed.pid });
     let completed = false;
     let shutdownError: string | undefined;
     try {
@@ -611,6 +621,10 @@ export class ProcessManager {
     }
     if (!completed) {
       this.setState(server.id, "RUNNING");
+      writeServerLog(server.id, "error", "Adaptador não confirmou o desligamento; processo preservado", {
+        pid: managed.pid,
+        detail: shutdownError,
+      });
       throw new Error(
         shutdownError
           ? `O adaptador não confirmou o desligamento. O processo foi preservado. ${shutdownError}`
@@ -632,12 +646,19 @@ export class ProcessManager {
           exited = identity === undefined || !matchesConfiguredProcess(server, identity);
         } catch {
           this.setState(server.id, "RUNNING");
+          writeServerLog(server.id, "error", "Falha ao verificar a saída do processo reassociado", {
+            pid: managed.pid,
+          });
           throw new Error("Não foi possível confirmar o encerramento do processo reassociado; ele foi preservado.");
         }
       }
     }
     if (!exited) {
       this.setState(server.id, "RUNNING");
+      writeServerLog(server.id, "error", "Processo continua ativo após o timeout de desligamento", {
+        pid: managed.pid,
+        timeoutSeconds: shutdownTimeoutSeconds,
+      });
       throw new Error(`O comando foi enviado, mas o processo continua ativo após ${shutdownTimeoutSeconds} segundos.`);
     }
     if (server.adapter === "enshrouded" || !child) {
@@ -650,6 +671,7 @@ export class ProcessManager {
       if (server.adapter === "enshrouded" && child && child.exitCode === null) child.kill();
     }
     this.repository.audit("server.stop.requested", server.id, actorId);
+    writeServerLog(server.id, "info", "Servidor dedicado encerrado", { pid: managed.pid });
   }
 
   private commandFor(server: ServerRecord, filename: string): { file: string; args: string[]; verbatim?: boolean } {
@@ -702,13 +724,16 @@ export class ProcessManager {
 
   private captureOutput(server: ServerRecord, child: ChildProcess): void {
     child.stdout?.on("data", (data: Buffer) =>
-      logger.info({ serverId: server.id, stream: "stdout", bytes: data.byteLength }, "Saída do servidor recebida"),
+      writeServerLog(server.id, "info", "Saída do servidor recebida", {
+        stream: "stdout",
+        bytes: data.byteLength,
+      }),
     );
     child.stderr?.on("data", (data: Buffer) =>
-      logger.warn(
-        { serverId: server.id, stream: "stderr", bytes: data.byteLength },
-        "Saída de erro do servidor recebida",
-      ),
+      writeServerLog(server.id, "warn", "Saída de erro do servidor recebida", {
+        stream: "stderr",
+        bytes: data.byteLength,
+      }),
     );
   }
 

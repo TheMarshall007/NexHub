@@ -137,7 +137,7 @@ O painel salva ID de canal e mensagem no SQLite e edita a mensagem existente. Se
 
 ## Execução no Windows
 
-Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher usa o Windows PowerShell e WinForms já incluídos no Windows para manter o ícone NexHost na área de notificação, sem compilar ou executar um auxiliar .NET. Ele recompila quando detecta fontes mais recentes que os arquivos de saída; se o controlador já estiver ativo, é necessário encerrá-lo pela bandeja e abri-lo novamente para carregar o build atualizado. Pelo menu da bandeja, você pode abrir o painel, desligar o controlador com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS e a configuração inicial (`npm.cmd run setup`). A saída das ações da bandeja fica em `data/logs/`.
+Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher usa o Windows PowerShell e WinForms já incluídos no Windows para manter o ícone NexHost na área de notificação, sem compilar ou executar um auxiliar .NET. Ele recompila quando detecta fontes mais recentes que os arquivos de saída; se o controlador já estiver ativo, é necessário encerrá-lo pela bandeja e abri-lo novamente para carregar o build atualizado. Pelo menu da bandeja, você pode abrir o painel, desligar o controlador com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS e a configuração inicial (`npm.cmd run setup`). Os logs ficam separados por componente em `data/logs/nexhost/`; diagnósticos do NexHost de cada servidor ficam em `data/logs/servers/<id-do-servidor>/nexhost/`.
 
 ```powershell
 npm.cmd run dev
@@ -216,6 +216,14 @@ Remove-Item Env:NX_FIXTURE_USE_DOTNET, Env:DOTNET_HOST_PATH
 Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT nativo no console do fixture Enshrouded; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.
 
 
-## Diagnostico do desligamento pela bandeja
+## Organização dos logs
 
-Cada acao **Desligar NexHost** recebe um identificador e grava eventos JSON Lines em `data/logs/tray-shutdown.jsonl`. O resultado registra `controller_stopped`, `controller_still_active`, `controller_state_unverified` ou `timeout`, junto do PID validado, PID/codigo de saida do auxiliar, duracao e detalhe. O registro nao inclui tokens nem segredos. Os arquivos `tray-*.stdout.log` e `tray-*.stderr.log` continuam guardando a saida bruta de cada acao.
+- `data/logs/nexhost/controller/`: stdout e stderr de cada inicialização do controlador.
+- `data/logs/nexhost/tray/`: stdout/stderr das ações da bandeja e `shutdown.jsonl`, com pedido e resultado do desligamento.
+- `data/logs/servers/<id-do-servidor>/nexhost/runtime.jsonl`: eventos de inicialização, falha e encerramento vinculados ao servidor. O `LEIA-ME.txt` na pasta aponta para esse arquivo e para o diretório de logs nativos configurado.
+
+Os logs oficiais dos jogos permanecem nos locais configurados pelo próprio servidor; o NexHost não os copia nem altera. No Project Zomboid, se `logDirectory` não estiver cadastrado, o índice usa `~/Zomboid/Logs` quando esse diretório existir. O launcher organiza automaticamente os logs históricos reconhecidos. Logs que contenham o aviso de emissão do token inicial, ou que não possam ser inspecionados, ficam no lugar original e não são copiados.
+
+Cada ação **Desligar NexHost** recebe um identificador e grava eventos JSON Lines em `data/logs/nexhost/tray/shutdown.jsonl`. O resultado registra `controller_stopped`, `controller_still_active`, `controller_state_unverified` ou `timeout`, junto do PID validado, PID/código de saída do auxiliar, duração e detalhe. O registro não inclui tokens nem segredos.
+
+O token administrativo inicial deve ser criado com `npm.cmd run setup` antes de abrir o NexHost. O token aparece somente no terminal desse comando explícito; a inicialização normal não o imprime em logs. Se o arquivo local de autenticação não existir, o NexHost interrompe a inicialização do painel e orienta a executar o setup.

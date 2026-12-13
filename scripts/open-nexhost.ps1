@@ -6,6 +6,8 @@ Set-Location -LiteralPath $ProjectRoot
 $EntryPoint = Join-Path $ProjectRoot 'dist\index.js'
 $StartScript = Join-Path $PSScriptRoot 'start.ps1'
 $PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
+$LogOrganizer = Join-Path $PSScriptRoot 'organize-logs.ps1'
+& $LogOrganizer -ProjectRoot $ProjectRoot
 $Port = 3210
 $EnvPath = Join-Path $ProjectRoot '.env'
 
@@ -135,19 +137,25 @@ if (-not $Ready) {
         }
     }
 
-    $LogDirectory = Join-Path $ProjectRoot 'data\logs'
-    $LatestErrorLog = Get-ChildItem -LiteralPath $LogDirectory -Filter 'serverdock-*.stderr.log' -File -ErrorAction SilentlyContinue |
+    $LogDirectory = Join-Path $ProjectRoot 'data\logs\nexhost\controller'
+    $LatestErrorLog = Get-ChildItem -LiteralPath $LogDirectory -Filter 'controller-*.stderr.log' -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
+    if (-not $LatestErrorLog) {
+        $LegacyLogDirectory = Join-Path $ProjectRoot 'data\logs'
+        $LatestErrorLog = Get-ChildItem -LiteralPath $LegacyLogDirectory -Filter 'serverdock-*.stderr.log' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+    }
     if ($LatestErrorLog) {
         Write-Host "Recent NexHost startup errors ($($LatestErrorLog.FullName)):"
         Get-Content -LiteralPath $LatestErrorLog.FullName -Tail 40
     }
 
     if ($ProcessStillRunning) {
-        throw "NexHost process is still running, but the admin panel did not respond on 127.0.0.1:$Port. Review data\logs and .env."
+        throw "NexHost process is still running, but the admin panel did not respond on 127.0.0.1:$Port. Review data\logs\nexhost\controller and .env."
     }
-    throw 'NexHost exited before the admin panel became available. Review the startup output above and data\logs.'
+    throw 'NexHost exited before the admin panel became available. Review the startup output above and data\logs\nexhost\controller.'
 }
 
 Start-Process "http://127.0.0.1:$Port/"

@@ -8,11 +8,13 @@ if (-not (Test-Path -LiteralPath $EntryPoint -PathType Leaf)) {
 
 $NodePath = (Get-Command node.exe -ErrorAction Stop).Source
 $PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
-$LogDirectory = Join-Path $ProjectRoot 'data\logs'
+$LogOrganizer = Join-Path $PSScriptRoot 'organize-logs.ps1'
+& $LogOrganizer -ProjectRoot $ProjectRoot
+$LogDirectory = Join-Path $ProjectRoot 'data\logs\nexhost\controller'
 New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
 $LogStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$StdoutPath = Join-Path $LogDirectory "serverdock-$LogStamp.stdout.log"
-$StderrPath = Join-Path $LogDirectory "serverdock-$LogStamp.stderr.log"
+$StdoutPath = Join-Path $LogDirectory "controller-$LogStamp.stdout.log"
+$StderrPath = Join-Path $LogDirectory "controller-$LogStamp.stderr.log"
 if (Test-Path -LiteralPath $PidPath) {
     try {
         $Lock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
