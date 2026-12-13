@@ -12,9 +12,17 @@ $script:ActionProcess = $null
 $script:ActionName = ''
 $script:ActionStartedAt = $null
 $script:StopActionTimeoutSeconds = 30
+$script:ActionId = ''
+$script:ActionControllerPid = $null
+$script:ActionControllerStartedAt = ''
+$script:ActionFailureDetail = ''
 $script:ActionErrorLog = ''
 $script:ActionOutputLog = ''
 $script:PidPath = Join-Path $script:ProjectRoot 'data\serverdock.pid'
+$script:ShutdownLogPath = Join-Path $script:ProjectRoot 'data\logs\tray-shutdown.jsonl'
+$script:NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+$diagnosticsPath = Join-Path $PSScriptRoot 'tray-shutdown-diagnostics.ps1'
+. $diagnosticsPath
 $script:PowerShellPath = (Get-Command powershell.exe -ErrorAction Stop).Source
 $script:Form = New-Object System.Windows.Forms.Form
 $script:Form.ShowInTaskbar = $false
@@ -39,6 +47,54 @@ $exitItem = $menu.Items.Add('Sair da bandeja (NexHost continua ativo)')
 $script:Icon.ContextMenuStrip = $menu
 $script:Icon.Add_DoubleClick({ Start-NexHostAction -Name 'abrir o painel' -ScriptName 'open-nexhost.ps1' })
 
+function Get-ActionControllerState {
+    if (Test-Path -LiteralPath $script:PidPath) {
+        try {
+            $currentRecord = Get-Content -LiteralPath $script:PidPath -Raw | ConvertFrom-Json
+            $currentPid = [int]$currentRecord.pid
+            $currentStartedAt = [string]$currentRecord.startedAt
+            if ($currentPid -gt 0 -and ($null -eq $script:ActionControllerPid -or $currentPid -ne $script:ActionControllerPid)) {
+                $script:ActionControllerPid = $currentPid
+                $script:ActionControllerStartedAt = $currentStartedAt
+                return Get-NexHostControllerStatus -ProcessId $currentPid -StartedAt $currentStartedAt -NodePath $script:NodePath
+            }
+        } catch { return 'unverified' }
+    }
+
+    if ($null -eq $script:ActionControllerPid) {
+        if (-not (Test-Path -LiteralPath $script:PidPath)) { return 'stopped' }
+        return 'unverified'
+    }
+
+    Get-NexHostControllerStatus -ProcessId $script:ActionControllerPid -StartedAt $script:ActionControllerStartedAt -NodePath $script:NodePath
+}
+
+function Write-ShutdownEvent {
+    param([string]$EventName, [string]$Result, [string]$ControllerState, [string]$Detail = '', [Nullable[int]]$HelperExitCode = $null)
+
+    $helperPid = if ($script:ActionProcess) { $script:ActionProcess.Id } else { $null }
+    $elapsedMs = if ($script:ActionStartedAt) { [Math]::Round(((Get-Date) - $script:ActionStartedAt).TotalMilliseconds) } else { $null }
+    $event = [ordered]@{
+        timestampUtc = (Get-Date).ToUniversalTime().ToString('o')
+        actionId = $script:ActionId
+        event = $EventName
+        result = $Result
+        controllerState = $ControllerState
+        controllerPid = $script:ActionControllerPid
+        helperPid = $helperPid
+        helperExitCode = $HelperExitCode
+        elapsedMs = $elapsedMs
+        detail = $Detail
+    }
+
+    try {
+        Add-NexHostShutdownEvent -Path $script:ShutdownLogPath -Event $event
+    } catch {
+        $message = "Could not append tray shutdown event to $($script:ShutdownLogPath): $($_.Exception.Message)"
+        if ($script:ActionErrorLog) { Add-Content -LiteralPath $script:ActionErrorLog -Value $message -Encoding UTF8 -ErrorAction SilentlyContinue }
+    }
+}
+
 function Start-NexHostAction {
     param([string]$Name, [string]$ScriptName, [switch]$ConfirmedStop)
     if ($script:ActionProcess -and -not $script:ActionProcess.HasExited) {
@@ -48,17 +104,45 @@ function Start-NexHostAction {
 
     $script:ActionName = $Name
     $script:ActionStartedAt = Get-Date
+    $script:ActionId = [Guid]::NewGuid().ToString('N')
+    $script:ActionControllerPid = $null
+    $script:ActionControllerStartedAt = ''
+    $script:ActionFailureDetail = ''
     $logDir = Join-Path $script:ProjectRoot 'data\logs'
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $script:ActionOutputLog = Join-Path $logDir "tray-$stamp.stdout.log"
     $script:ActionErrorLog = Join-Path $logDir "tray-$stamp.stderr.log"
+    if ($ScriptName -eq 'stop.ps1') {
+        try {
+            $controllerRecord = Get-Content -LiteralPath $script:PidPath -Raw | ConvertFrom-Json
+            $script:ActionControllerPid = [int]$controllerRecord.pid
+            $script:ActionControllerStartedAt = [string]$controllerRecord.startedAt
+        } catch { }
+
+        $controllerState = Get-ActionControllerState
+        Write-ShutdownEvent -EventName 'shutdown_requested' -Result 'pending' -ControllerState $controllerState -Detail 'Solicitacao de desligamento acionada pelo menu da bandeja.'
+    }
     $actionScript = Join-Path $script:ProjectRoot 'scripts\tray-action.ps1'
     $args = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action "{1}"' -f $actionScript, $ScriptName
     if ($ConfirmedStop) { $args += ' -ConfirmedStop' }
     $script:StatusItem.Text = "NexHost: $Name..."
     $script:Icon.Text = "NexHost: $Name"
-    $script:ActionProcess = Start-Process -FilePath $script:PowerShellPath -ArgumentList $args -WorkingDirectory $script:ProjectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:ActionOutputLog -RedirectStandardError $script:ActionErrorLog
+    try {
+        $script:ActionProcess = Start-Process -FilePath $script:PowerShellPath -ArgumentList $args -WorkingDirectory $script:ProjectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:ActionOutputLog -RedirectStandardError $script:ActionErrorLog
+    } catch {
+        if ($ScriptName -eq 'stop.ps1') {
+            $controllerState = Get-ActionControllerState
+            $result = if ($controllerState -eq 'stopped') { 'controller_stopped' } elseif ($controllerState -eq 'active') { 'controller_still_active' } else { 'controller_state_unverified' }
+            $detail = "Nao foi possivel iniciar o auxiliar de desligamento: $($_.Exception.Message)"
+            Write-ShutdownEvent -EventName 'shutdown_result' -Result $result -ControllerState $controllerState -Detail $detail
+            $script:ActionStartedAt = $null
+            $script:ActionName = ''
+            [System.Windows.Forms.MessageBox]::Show("$detail`r`nConsulte data\logs\tray-shutdown.jsonl.", 'NexHost', 'OK', 'Error') | Out-Null
+            return
+        }
+        throw
+    }
 }
 
 $openItem.Add_Click({ Start-NexHostAction -Name 'abrir o painel' -ScriptName 'open-nexhost.ps1' })
@@ -95,32 +179,30 @@ $timer.Add_Tick({
                 Stop-Process -Id $script:ActionProcess.Id -Force -ErrorAction SilentlyContinue
             }
 
-            $controllerRunning = $false
-            if (Test-Path -LiteralPath $script:PidPath) {
-                try {
-                    $record = Get-Content -LiteralPath $script:PidPath -Raw | ConvertFrom-Json
-                    Get-Process -Id ([int]$record.pid) -ErrorAction Stop | Out-Null
-                    $controllerRunning = $true
-                } catch { $controllerRunning = $false }
+            $controllerState = Get-ActionControllerState
+            $timeoutMessage = if ($controllerState -eq 'stopped') {
+                'O auxiliar excedeu 30 segundos, mas o controlador foi confirmado como encerrado.'
+            } elseif ($controllerState -eq 'active') {
+                'O auxiliar excedeu 30 segundos; o controlador continua ativo e foi preservado.'
+            } else {
+                'O auxiliar excedeu 30 segundos e nao foi possivel confirmar o estado do controlador; ele foi preservado.'
             }
-
-            if (-not $controllerRunning) {
+            Write-ShutdownEvent -EventName 'shutdown_result' -Result 'timeout' -ControllerState $controllerState -Detail $timeoutMessage
+            if ($controllerState -eq 'stopped') {
                 Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue
-                $script:ActionProcess = $null
-                $script:ActionStartedAt = $null
-                $script:Form.Close()
-                return
             }
-
             $script:ActionProcess = $null
             $script:ActionStartedAt = $null
             $script:ActionName = ''
+            $script:ActionFailureDetail = $timeoutMessage
             [System.Windows.Forms.MessageBox]::Show(
-                'A confirmacao do desligamento excedeu 30 segundos. O controlador ainda aparece ativo; ele foi preservado. Consulte data\logs e tente novamente.',
+                "$timeoutMessage`r`nConsulte data\logs\tray-shutdown.jsonl para ver o evento detalhado.",
                 'NexHost',
                 'OK',
-                'Error'
+                $(if ($controllerState -eq 'stopped') { 'Warning' } else { 'Error' })
             ) | Out-Null
+            if ($controllerState -eq 'stopped') { $script:Form.Close(); return }
+            return
         }
         if (-not $script:ActionProcess) { return }
         if (-not $script:ActionProcess.HasExited) { return }
@@ -128,31 +210,23 @@ $timer.Add_Tick({
         $exitCode = $script:ActionProcess.ExitCode
         $output = if (Test-Path -LiteralPath $script:ActionOutputLog) { Get-Content -LiteralPath $script:ActionOutputLog -Raw } else { '' }
         $errors = if (Test-Path -LiteralPath $script:ActionErrorLog) { Get-Content -LiteralPath $script:ActionErrorLog -Raw } else { '' }
-        $script:ActionProcess = $null
-        $script:ActionStartedAt = $null
         $actionSucceeded = $exitCode -eq 0
         if ($script:ActionName -eq 'desligar o controlador') {
-            $controllerStopped = -not (Test-Path -LiteralPath $script:PidPath)
-            if (-not $controllerStopped) {
-                try {
-                    $record = Get-Content -LiteralPath $script:PidPath -Raw | ConvertFrom-Json
-                    $controllerPid = [int]$record.pid
-                    if ($controllerPid -gt 0) {
-                        $controllerStopped = -not (Get-Process -Id $controllerPid -ErrorAction SilentlyContinue)
-                    }
-                } catch { $controllerStopped = $false }
-            }
-            if ($controllerStopped) {
-                $actionSucceeded = $true
-                Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue
-            }
+            $controllerState = Get-ActionControllerState
+            $outcome = Resolve-NexHostShutdownResult -ControllerState $controllerState
+            $actionSucceeded = $outcome.Succeeded
+            $script:ActionFailureDetail = if ($actionSucceeded) { '' } else { "$($outcome.Detail) Consulte data\logs\tray-shutdown.jsonl." }
+            Write-ShutdownEvent -EventName 'shutdown_result' -Result $outcome.Result -ControllerState $controllerState -Detail $outcome.Detail -HelperExitCode $exitCode
+            if ($controllerState -eq 'stopped') { Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue }
         }
+        $script:ActionProcess = $null
+        $script:ActionStartedAt = $null
         if (-not $actionSucceeded -and $script:ActionName -eq 'abrir o painel' -and $output -match 'NexHost admin panel opened in your browser\.') {
             # open-nexhost.ps1 writes this only after the local HTTP panel responds.
             $actionSucceeded = $true
         }
         if (-not $actionSucceeded) {
-            $detail = ($errors + "`r`n" + $output).Trim()
+            $detail = if ($script:ActionFailureDetail) { $script:ActionFailureDetail } else { ($errors + "`r`n" + $output).Trim() }
             if ($detail.Length -gt 1800) { $detail = $detail.Substring($detail.Length - 1800) }
             [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte data\logs.`r`n$detail", 'NexHost', 'OK', 'Error') | Out-Null
         } elseif ($script:ActionName -eq 'desligar o controlador') {

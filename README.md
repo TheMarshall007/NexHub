@@ -214,3 +214,8 @@ Remove-Item Env:NX_FIXTURE_USE_DOTNET, Env:DOTNET_HOST_PATH
 ```
 
 Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT nativo no console do fixture Enshrouded; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.
+
+
+## Diagnostico do desligamento pela bandeja
+
+Cada acao **Desligar NexHost** recebe um identificador e grava eventos JSON Lines em `data/logs/tray-shutdown.jsonl`. O resultado registra `controller_stopped`, `controller_still_active`, `controller_state_unverified` ou `timeout`, junto do PID validado, PID/codigo de saida do auxiliar, duracao e detalhe. O registro nao inclui tokens nem segredos. Os arquivos `tray-*.stdout.log` e `tray-*.stderr.log` continuam guardando a saida bruta de cada acao.
