@@ -14,6 +14,8 @@ import {
 } from "discord.js";
 import type { ServerRepository } from "../db/server-repository.js";
 import type { ProcessManager } from "../services/process-manager.js";
+import type { BackupService } from "../services/backup-service.js";
+import type { ServerRecord } from "../domain/server.js";
 import { config } from "../config.js";
 import { logger } from "../logging/logger.js";
 import { getHostSnapshot } from "../host/resources.js";
@@ -39,7 +41,45 @@ function canManage(interaction: { user: { id: string }; member: unknown }): bool
   return isAdmin(interaction.user.id) || hasRole(interaction, config.managerRoleIds);
 }
 
-export function createBot(repository: ServerRepository, processManager: ProcessManager): Client {
+function profileSelection(server: ServerRecord, action: "start" | "backup") {
+  return [
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`sd:profile:${action}:${server.id}`)
+        .setPlaceholder("Selecione o mundo")
+        .setMinValues(1)
+        .setMaxValues(1)
+        .addOptions(
+          server.profiles.slice(0, 25).map((profile) => ({
+            label: profile.name.slice(0, 100),
+            description: `Mundo de ${server.name}`.slice(0, 100),
+            value: profile.id,
+          })),
+        ),
+    ),
+  ];
+}
+
+function formatBackupResult(name: string, result: Awaited<ReturnType<BackupService["create"]>>): string {
+  const size =
+    result.backup.sizeBytes >= 1024 * 1024
+      ? `${(result.backup.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${(result.backup.sizeBytes / 1024).toFixed(0)} KB`;
+  const createdAt = new Date(result.backup.createdAt).toLocaleString("pt-BR");
+  return [
+    `Backup de **${name}** concluído · ${size} · ${createdAt}.`,
+    `Foram removidos ${result.removedOlderBackups} backup(s) antigo(s).`,
+    result.retentionWarning,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function createBot(
+  repository: ServerRepository,
+  processManager: ProcessManager,
+  backupService: BackupService,
+): Client {
   if (!config.discordToken || !config.guildId)
     throw new Error("Configure DISCORD_TOKEN e DISCORD_GUILD_ID para iniciar o bot.");
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -77,13 +117,24 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
     }
 
     if (interaction.isAutocomplete()) {
-      const typed = interaction.options.getFocused().toLocaleLowerCase("pt-BR");
-      const options = repository
-        .list()
-        .filter((server) => server.name.toLocaleLowerCase("pt-BR").includes(typed) || server.id.includes(typed))
-        .slice(0, 25)
-        .map((server) => ({ name: `${server.name} · ${server.state}`, value: server.id }));
-      await interaction.respond(options);
+      const focused = interaction.options.getFocused(true);
+      const typed = focused.value.toLocaleLowerCase("pt-BR");
+      if (focused.name === "mundo") {
+        const serverId = interaction.options.getString("servidor");
+        const server = serverId ? repository.get(serverId) : undefined;
+        const options = (server?.profiles ?? [])
+          .filter((profile) => profile.name.toLocaleLowerCase("pt-BR").includes(typed))
+          .slice(0, 25)
+          .map((profile) => ({ name: profile.name, value: profile.id }));
+        await interaction.respond(options);
+      } else {
+        const options = repository
+          .list()
+          .filter((server) => server.name.toLocaleLowerCase("pt-BR").includes(typed) || server.id.includes(typed))
+          .slice(0, 25)
+          .map((server) => ({ name: `${server.name} · ${server.state}`, value: server.id }));
+        await interaction.respond(options);
+      }
       return;
     }
 
@@ -140,9 +191,39 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
         await interaction.reply({ content: "Servidor não encontrado ou desabilitado.", flags: MessageFlags.Ephemeral });
         return;
       }
+      if (interaction.commandName === "backup") {
+        if (!canManage(interaction)) {
+          repository.audit("discord.denied.backup", id, interaction.user.id);
+          await interaction.reply({ content: "Somente gerentes e administradores podem criar backups.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
+        if (!profileId && server.profiles.length > 1) {
+          await interaction.reply({
+            content: `Escolha o mundo de **${server.name}** para criar o backup. O servidor precisa estar OFFLINE.`,
+            components: profileSelection(server, "backup"),
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        try {
+          const profile = server.profiles.find((item) => item.id === (profileId ?? server.profiles[0]?.id));
+          if (!profile) throw new Error("O mundo selecionado não pertence a este servidor.");
+          const result = await processManager.withOfflineServerLock(server.id, () =>
+            backupService.create(server.id, profile.id, interaction.user.id),
+          );
+          await interaction.editReply(formatBackupResult(profile.name, result));
+        } catch (error) {
+          await interaction.editReply(error instanceof Error ? error.message : "Não foi possível criar o backup.");
+        }
+        return;
+      }
       if (interaction.commandName === "status") {
+        const activeProfileId = repository.getManagedProcess(id)?.profileId;
+        const activeProfileName = server.profiles.find((profile) => profile.id === activeProfileId)?.name;
         await interaction.reply({
-          content: `**${server.name}** — ${server.state}\nJogo: ${server.game}${server.gamePort ? `\nConexão: ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : "\nConexão: não configurada"}`,
+          content: `**${server.name}** — ${server.state}${activeProfileName ? `\nMundo ativo: ${activeProfileName}` : ""}\nJogo: ${server.game}${server.gamePort ? `\nConexão: ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : "\nConexão: não configurada"}`,
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -192,9 +273,18 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
           });
           return;
         }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
+        if (!profileId && server.profiles.length > 1) {
+          await interaction.reply({
+            content: `Escolha o mundo que será iniciado em **${server.name}**.`,
+            components: profileSelection(server, "start"),
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
-          await processManager.start(server, interaction.user.id);
+          await processManager.start(server, interaction.user.id, profileId);
           const updated = repository.get(id);
           await interaction.editReply(`Solicitação processada. Estado atual: **${updated?.state ?? "UNKNOWN"}**.`);
         } catch (error) {
@@ -237,6 +327,44 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith("sd:profile:")) {
+      const [, , action, id] = interaction.customId.split(":");
+      const server = id ? repository.get(id) : undefined;
+      const profileId = interaction.values[0];
+      if (!server || !profileId || !server.profiles.some((profile) => profile.id === profileId)) {
+        await interaction.reply({ content: "Servidor ou mundo não encontrado.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (action === "start" && !canStart(interaction)) {
+        repository.audit("discord.denied.start", server.id, interaction.user.id);
+        await interaction.reply({ content: "Você não tem autorização para iniciar servidores.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (action === "backup" && !canManage(interaction)) {
+        repository.audit("discord.denied.backup", server.id, interaction.user.id);
+        await interaction.reply({ content: "Somente gerentes e administradores podem criar backups.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (action !== "start" && action !== "backup") return;
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const profile = server.profiles.find((item) => item.id === profileId)!;
+        if (action === "start") {
+          await processManager.start(server, interaction.user.id, profile.id);
+          await interaction.editReply(
+            `Solicitação processada para **${profile.name}**. Estado: **${repository.get(server.id)?.state ?? "UNKNOWN"}**.`,
+          );
+        } else {
+          const result = await processManager.withOfflineServerLock(server.id, () =>
+            backupService.create(server.id, profile.id, interaction.user.id),
+          );
+          await interaction.editReply(formatBackupResult(profile.name, result));
+        }
+      } catch (error) {
+        await interaction.editReply(error instanceof Error ? error.message : "Não foi possível concluir a solicitação.");
+      }
+      return;
+    }
     if (interaction.isStringSelectMenu() && interaction.customId === "sd:server") {
       const id = interaction.values[0];
       const server = id ? repository.get(id) : undefined;
@@ -246,7 +374,9 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       }
       const embed = new EmbedBuilder()
         .setTitle(server.name)
-        .setDescription(`${server.game} · ${server.state}`)
+        .setDescription(
+          `${server.game} · ${server.state}${repository.getManagedProcess(server.id) ? ` · Mundo ativo: ${server.profiles.find((profile) => profile.id === repository.getManagedProcess(server.id)?.profileId)?.name ?? "desconhecido"}` : ""}`,
+        )
         .addFields(
           {
             name: "Conexão",
@@ -341,6 +471,14 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
         repository.audit("discord.denied.start", id ?? null, interaction.user.id);
         await interaction.reply({
           content: "Você não tem autorização para iniciar servidores.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (server.profiles.length > 1) {
+        await interaction.reply({
+          content: `Escolha o mundo que será iniciado em **${server.name}**.`,
+          components: profileSelection(server, "start"),
           flags: MessageFlags.Ephemeral,
         });
         return;

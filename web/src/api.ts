@@ -20,6 +20,16 @@ export interface ServerItem {
   executablePath: string;
   workingDirectory: string;
   saveDirectory?: string;
+  profiles: {
+    id: string;
+    name: string;
+    executablePath: string;
+    workingDirectory: string;
+    saveDirectory?: string;
+    args: string[];
+  }[];
+  activeProfileId: string | null;
+  activeProfileName: string | null;
   logDirectory?: string;
   args: string[];
   environmentReferences: Record<string, string>;
@@ -112,8 +122,11 @@ export const api = {
       body: JSON.stringify(data),
     }),
   removeServer: (id: string) => request<void>(`/api/servers/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  serverAction: (id: string, action: "start" | "stop" | "restart") =>
-    request<{ server: ServerItem }>(`/api/servers/${encodeURIComponent(id)}/${action}`, { method: "POST", body: "{}" }),
+  serverAction: (id: string, action: "start" | "stop" | "restart", profileId?: string) =>
+    request<{ server: ServerItem }>(`/api/servers/${encodeURIComponent(id)}/${action}`, {
+      method: "POST",
+      body: JSON.stringify(profileId ? { profileId } : {}),
+    }),
   setMaintenance: (id: string, enabled: boolean, reason: string) =>
     request<{ server: ServerItem }>(`/api/servers/${encodeURIComponent(id)}/maintenance`, {
       method: "PUT",

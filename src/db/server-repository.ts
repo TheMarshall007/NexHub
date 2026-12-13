@@ -1,11 +1,27 @@
 import type Database from "better-sqlite3";
-import { serverConfigSchema, serverStateSchema, type ServerConfig, type ServerRecord } from "../domain/server.js";
+import {
+  serverConfigSchema,
+  serverStateSchema,
+  type ServerConfig,
+  type ServerRecord,
+} from "../domain/server.js";
 
 export interface ManagedProcessRecord {
   serverId: string;
   pid: number;
   configHash: string;
   startedAt: string;
+  profileId: string;
+}
+
+export interface ServerBackupRecord {
+  id: string;
+  serverId: string;
+  profileId: string;
+  archivePath: string;
+  createdAt: string;
+  sizeBytes: number;
+  sha256: string;
 }
 
 type DbRow = {
@@ -73,14 +89,94 @@ function mapRow(row: DbRow): ServerRecord {
     startupGraceMinutes: row.startup_grace_minutes,
     enabled: row.enabled === 1,
   });
-  return { ...config, state: serverStateSchema.parse(row.state), createdAt: row.created_at, updatedAt: row.updated_at };
+  return {
+    ...config,
+    state: serverStateSchema.parse(row.state),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 export class ServerRepository {
   constructor(private readonly database: Database.Database) {}
 
   list(): ServerRecord[] {
-    return (this.database.prepare("SELECT * FROM servers ORDER BY name COLLATE NOCASE").all() as DbRow[]).map(mapRow);
+    return (this.database.prepare("SELECT * FROM servers ORDER BY name COLLATE NOCASE").all() as DbRow[]).map((row) =>
+      this.withProfiles(mapRow(row)),
+    );
+  }
+
+  private withProfiles(server: ServerRecord): ServerRecord {
+    const profiles = this.database
+      .prepare(
+        `SELECT id, name, executable_path, working_directory, save_directory, args_json
+         FROM server_profiles WHERE server_id = ? ORDER BY is_default DESC, name COLLATE NOCASE`,
+      )
+      .all(server.id) as {
+      id: string;
+      name: string;
+      executable_path: string;
+      working_directory: string;
+      save_directory: string | null;
+      args_json: string;
+    }[];
+    if (profiles.length === 0) return server;
+    const configured = serverConfigSchema.parse({
+      ...server,
+      profiles: profiles.map((profile) => ({
+        id: profile.id,
+        name: profile.name,
+        executablePath: profile.executable_path,
+        workingDirectory: profile.working_directory,
+        ...(profile.save_directory === null ? {} : { saveDirectory: profile.save_directory }),
+        args: JSON.parse(profile.args_json) as string[],
+      })),
+    });
+    return { ...server, ...configured } as ServerRecord;
+  }
+
+  private saveProfiles(server: ServerConfig): void {
+    const profiles = server.profiles;
+    const existing = this.database
+      .prepare("SELECT id FROM server_profiles WHERE server_id = ?")
+      .all(server.id) as { id: string }[];
+    const incoming = new Set(profiles.map((profile) => profile.id));
+    const remove = existing.map((profile) => profile.id).filter((id) => !incoming.has(id));
+    if (remove.length) {
+      const placeholders = remove.map(() => "?").join(", ");
+      const backups = this.database
+        .prepare(`SELECT COUNT(*) AS count FROM server_backups WHERE profile_id IN (${placeholders})`)
+        .get(...remove) as { count: number };
+      if (backups.count > 0) throw new Error("Não é possível remover um mundo que ainda possui backups registrados.");
+      this.database.prepare(`DELETE FROM server_profiles WHERE server_id = ? AND id IN (${placeholders})`).run(server.id, ...remove);
+    }
+    this.database.prepare("UPDATE server_profiles SET is_default = 0 WHERE server_id = ?").run(server.id);
+    const upsert = this.database.prepare(`
+      INSERT INTO server_profiles (
+        id, server_id, name, executable_path, working_directory, save_directory, args_json, is_default, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, executable_path = excluded.executable_path,
+        working_directory = excluded.working_directory, save_directory = excluded.save_directory,
+        args_json = excluded.args_json, is_default = excluded.is_default
+    `);
+    const now = new Date().toISOString();
+    profiles.forEach((profile, index) => {
+      const owner = this.database.prepare("SELECT server_id FROM server_profiles WHERE id = ?").get(profile.id) as
+        | { server_id: string }
+        | undefined;
+      if (owner && owner.server_id !== server.id) throw new Error("O ID de perfil informado pertence a outro servidor.");
+      upsert.run(
+        profile.id,
+        server.id,
+        profile.name,
+        profile.executablePath,
+        profile.workingDirectory,
+        profile.saveDirectory ?? null,
+        JSON.stringify(profile.args),
+        index === 0 ? 1 : 0,
+        now,
+      );
+    });
   }
 
   getSetting<T>(key: string): T | undefined {
@@ -189,13 +285,14 @@ export class ServerRepository {
 
   get(id: string): ServerRecord | undefined {
     const row = this.database.prepare("SELECT * FROM servers WHERE id = ?").get(id) as DbRow | undefined;
-    return row ? mapRow(row) : undefined;
+    return row ? this.withProfiles(mapRow(row)) : undefined;
   }
 
   add(input: ServerConfig): void {
     const server = serverConfigSchema.parse(input);
     const now = new Date().toISOString();
-    this.database
+    this.database.transaction(() => {
+      this.database
       .prepare(
         `
       INSERT INTO servers (
@@ -239,6 +336,8 @@ export class ServerRepository {
         now,
         now,
       );
+      this.saveProfiles(server);
+    })();
   }
 
   addMany(inputs: readonly ServerConfig[]): void {
@@ -251,7 +350,8 @@ export class ServerRepository {
   update(input: ServerConfig): void {
     const server = serverConfigSchema.parse(input);
     const now = new Date().toISOString();
-    const result = this.database
+    this.database.transaction(() => {
+      const result = this.database
       .prepare(
         `
       UPDATE servers SET name = ?, game = ?, adapter = ?, description = ?, executable_path = ?, working_directory = ?, save_directory = ?, log_directory = ?,
@@ -293,7 +393,9 @@ export class ServerRepository {
         now,
         server.id,
       );
-    if (result.changes !== 1) throw new Error(`Servidor não encontrado: ${server.id}`);
+      if (result.changes !== 1) throw new Error(`Servidor não encontrado: ${server.id}`);
+      this.saveProfiles(server);
+    })();
   }
 
   setState(id: string, state: ServerRecord["state"]): void {
@@ -343,10 +445,10 @@ export class ServerRepository {
       .run(guildId, channelId, messageId, new Date().toISOString());
   }
 
-  startSession(serverId: string, reason: string): number {
+  startSession(serverId: string, reason: string, profileId = `default-${serverId}`): number {
     const result = this.database
-      .prepare("INSERT INTO server_sessions(server_id, started_at, start_reason) VALUES (?, ?, ?)")
-      .run(serverId, new Date().toISOString(), reason);
+      .prepare("INSERT INTO server_sessions(server_id, started_at, start_reason, profile_id) VALUES (?, ?, ?, ?)")
+      .run(serverId, new Date().toISOString(), reason, profileId);
     return Number(result.lastInsertRowid);
   }
 
@@ -357,38 +459,113 @@ export class ServerRepository {
     return row?.id;
   }
 
+  activeSessionProfileId(serverId: string): string | undefined {
+    const row = this.database
+      .prepare("SELECT profile_id FROM server_sessions WHERE server_id = ? AND stopped_at IS NULL ORDER BY id DESC LIMIT 1")
+      .get(serverId) as { profile_id: string | null } | undefined;
+    return row?.profile_id ?? undefined;
+  }
+
   getManagedProcess(serverId: string): ManagedProcessRecord | undefined {
     const row = this.database
-      .prepare("SELECT server_id, pid, config_hash, started_at FROM managed_processes WHERE server_id = ?")
-      .get(serverId) as { server_id: string; pid: number; config_hash: string; started_at: string } | undefined;
+      .prepare("SELECT server_id, pid, config_hash, started_at, profile_id FROM managed_processes WHERE server_id = ?")
+      .get(serverId) as {
+      server_id: string;
+      pid: number;
+      config_hash: string;
+      started_at: string;
+      profile_id: string | null;
+    } | undefined;
     return row
-      ? { serverId: row.server_id, pid: row.pid, configHash: row.config_hash, startedAt: row.started_at }
+      ? {
+          serverId: row.server_id,
+          pid: row.pid,
+          configHash: row.config_hash,
+          startedAt: row.started_at,
+          profileId: row.profile_id ?? `default-${serverId}`,
+        }
       : undefined;
   }
 
   listManagedProcesses(): ManagedProcessRecord[] {
     return (
-      this.database.prepare("SELECT server_id, pid, config_hash, started_at FROM managed_processes").all() as {
+      this.database.prepare("SELECT server_id, pid, config_hash, started_at, profile_id FROM managed_processes").all() as {
         server_id: string;
         pid: number;
         config_hash: string;
         started_at: string;
+        profile_id: string | null;
       }[]
     ).map((row) => ({
       serverId: row.server_id,
       pid: row.pid,
       configHash: row.config_hash,
       startedAt: row.started_at,
+      profileId: row.profile_id ?? `default-${row.server_id}`,
     }));
   }
 
-  setManagedProcess(serverId: string, pid: number, configHash: string, startedAt: string): void {
+  setManagedProcess(serverId: string, pid: number, configHash: string, startedAt: string, profileId = `default-${serverId}`): void {
     this.database
       .prepare(
-        `INSERT INTO managed_processes(server_id, pid, config_hash, started_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(server_id) DO UPDATE SET pid = excluded.pid, config_hash = excluded.config_hash, started_at = excluded.started_at`,
+        `INSERT INTO managed_processes(server_id, pid, config_hash, started_at, profile_id) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(server_id) DO UPDATE SET pid = excluded.pid, config_hash = excluded.config_hash,
+           started_at = excluded.started_at, profile_id = excluded.profile_id`,
       )
-      .run(serverId, pid, configHash, startedAt);
+      .run(serverId, pid, configHash, startedAt, profileId);
+  }
+
+  listBackups(profileId: string): ServerBackupRecord[] {
+    return (
+      this.database
+        .prepare(
+          `SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256
+           FROM server_backups WHERE profile_id = ? ORDER BY created_at DESC, id DESC`,
+        )
+        .all(profileId) as {
+        id: string;
+        server_id: string;
+        profile_id: string;
+        archive_path: string;
+        created_at: string;
+        size_bytes: number;
+        sha256: string;
+      }[]
+    ).map((row) => ({
+      id: row.id,
+      serverId: row.server_id,
+      profileId: row.profile_id,
+      archivePath: row.archive_path,
+      createdAt: row.created_at,
+      sizeBytes: row.size_bytes,
+      sha256: row.sha256,
+    }));
+  }
+
+  addBackup(backup: ServerBackupRecord): void {
+    this.database
+      .prepare(
+        `INSERT INTO server_backups(id, server_id, profile_id, archive_path, created_at, size_bytes, sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        backup.id,
+        backup.serverId,
+        backup.profileId,
+        backup.archivePath,
+        backup.createdAt,
+        backup.sizeBytes,
+        backup.sha256,
+      );
+  }
+
+  deleteBackup(id: string): void {
+    this.database.prepare("DELETE FROM server_backups WHERE id = ?").run(id);
+  }
+
+  hasBackups(serverId: string): boolean {
+    const row = this.database.prepare("SELECT 1 FROM server_backups WHERE server_id = ? LIMIT 1").get(serverId);
+    return row !== undefined;
   }
 
   clearManagedProcess(serverId: string): void {

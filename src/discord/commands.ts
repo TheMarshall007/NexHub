@@ -25,7 +25,17 @@ export const commands = [
   new SlashCommandBuilder()
     .setName("start")
     .setDescription("Inicia um servidor autorizado.")
-    .addStringOption(serverOption),
+    .addStringOption(serverOption)
+    .addStringOption((option) =>
+      option.setName("mundo").setDescription("Mundo/save a iniciar.").setRequired(false).setAutocomplete(true),
+    ),
+  new SlashCommandBuilder()
+    .setName("backup")
+    .setDescription("Cria um backup local de um mundo offline.")
+    .addStringOption(serverOption)
+    .addStringOption((option) =>
+      option.setName("mundo").setDescription("Mundo/save para copiar.").setRequired(false).setAutocomplete(true),
+    ),
   new SlashCommandBuilder()
     .setName("stop")
     .setDescription("Solicita encerramento seguro.")

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useFieldArray, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
@@ -175,13 +175,14 @@ function ServerCard({
   busy,
 }: {
   server: ServerItem;
-  onAction: (id: string, action: "start" | "stop" | "restart") => void;
+  onAction: (id: string, action: "start" | "stop" | "restart", profileId?: string) => void;
   onEdit: (server: ServerItem) => void;
   onRemove: (server: ServerItem) => void;
   onPlayers: (server: ServerItem) => void;
   onMaintenance: (server: ServerItem) => void;
   busy: boolean;
 }) {
+  const [selectedProfileId, setSelectedProfileId] = useState(server.profiles[0]?.id ?? `default-${server.id}`);
   const canStart =
     server.enabled &&
     ["OFFLINE", "ERROR", "UNKNOWN"].includes(server.state) &&
@@ -231,7 +232,9 @@ function ServerCard({
         </div>
         <div>
           <span>Processo</span>
-          <strong>{server.managed ? "Gerenciado" : "Não vinculado"}</strong>
+          <strong>
+            {server.managed ? `Gerenciado${server.activeProfileName ? ` · ${server.activeProfileName}` : ""}` : "Não vinculado"}
+          </strong>
         </div>
       </div>
       {server.maintenance.enabled && (
@@ -240,8 +243,24 @@ function ServerCard({
           {server.maintenance.reason ? ` · ${server.maintenance.reason}` : " ativa"}
         </div>
       )}
+      {server.profiles.length > 1 && (
+        <label className="field-label launch-profile-select">
+          Mundo para iniciar
+          <select value={selectedProfileId} onChange={(event) => setSelectedProfileId(event.target.value)} disabled={busy}>
+            {server.profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <div className="server-card-footer">
-        <Button variant="primary" disabled={!canStart || busy} onClick={() => onAction(server.id, "start")}>
+        <Button
+          variant="primary"
+          disabled={!canStart || busy}
+          onClick={() => onAction(server.id, "start", selectedProfileId)}
+        >
           <ArrowUpRight size={15} /> Iniciar
         </Button>
         <Button disabled={!canStop || busy} onClick={() => onAction(server.id, "stop")}>
@@ -284,13 +303,28 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
   const [review, setReview] = useState<ServerConfig>();
   const [saving, setSaving] = useState(false);
   const [importError, setImportError] = useState("");
+  const [newDefaultProfileId] = useState(() => `profile-${crypto.randomUUID()}`);
   const [argsText, setArgsText] = useState(JSON.stringify(server?.args ?? [], null, 2));
   const [envText, setEnvText] = useState(JSON.stringify(server?.environmentReferences ?? {}, null, 2));
   const form = useForm<FormInput, unknown, ServerConfig>({
     resolver: zodResolver(serverConfigSchema),
     mode: "onChange",
     defaultValues: server
-      ? (server as unknown as FormInput)
+      ? ({
+          ...server,
+          profiles: server.profiles?.length
+            ? server.profiles
+            : [
+                {
+                  id: `default-${server.id}`,
+                  name: server.name,
+                  executablePath: server.executablePath,
+                  workingDirectory: server.workingDirectory,
+                  ...(server.saveDirectory ? { saveDirectory: server.saveDirectory } : {}),
+                  args: server.args,
+                },
+              ],
+        } as unknown as FormInput)
       : {
           id: "server-01",
           name: "",
@@ -309,8 +343,18 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
           estimatedRamMb: 1024,
           startupTimeoutSeconds: 180,
           enabled: true,
+          profiles: [
+            {
+              id: newDefaultProfileId,
+              name: "Mundo principal",
+              executablePath: "",
+              workingDirectory: "",
+              args: [],
+            },
+          ],
         },
   });
+  const profileFields = useFieldArray({ control: form.control, name: "profiles" });
   const currentName = form.watch("name");
   const currentId = form.watch("id");
   const currentAdapter = form.watch("adapter");
@@ -345,7 +389,26 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
     }
   };
 
-  const reviewForm = form.handleSubmit((values) => setReview(values));
+  const reviewForm = form.handleSubmit((values) => {
+    const currentProfiles = values.profiles ?? [];
+    const defaultProfile = currentProfiles[0];
+    setReview({
+      ...values,
+      profiles: [
+        {
+          id: defaultProfile?.id ?? newDefaultProfileId,
+          name: defaultProfile?.name || values.name,
+          executablePath: values.executablePath,
+          workingDirectory: values.workingDirectory,
+          ...((defaultProfile?.saveDirectory ?? values.saveDirectory)
+            ? { saveDirectory: defaultProfile?.saveDirectory ?? values.saveDirectory }
+            : {}),
+          args: values.args,
+        },
+        ...currentProfiles.slice(1),
+      ],
+    });
+  });
   const save = async () => {
     if (!review) return;
     setSaving(true);
@@ -465,6 +528,76 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                     {fieldError("description") && <small className="field-error">{fieldError("description")}</small>}
                   </label>
                 </div>
+              </div>
+              <div className="profile-editor">
+                <div className="profile-editor-head">
+                  <div>
+                    <h4>Mundos e saves</h4>
+                    <p>O launcher acima define o primeiro mundo. Informe o caminho exato do save e adicione outros mundos quando necessário.</p>
+                  </div>
+                  <Button
+                    type="button"
+                    onClick={() =>
+                      profileFields.append({
+                        id: `profile-${crypto.randomUUID()}`,
+                        name: "Novo mundo",
+                        executablePath: "",
+                        workingDirectory: "",
+                        args: [],
+                      })
+                    }
+                  >
+                    <Plus size={15} /> Adicionar mundo
+                  </Button>
+                </div>
+                <div className="form-grid">
+                  <label className="field-label">
+                    Nome do primeiro mundo
+                    <input {...form.register("profiles.0.name")} />
+                  </label>
+                  <label className="field-label">
+                    Diretório exato do save
+                    <input {...form.register("profiles.0.saveDirectory")} />
+                    <small>Obrigatório para criar backup deste mundo.</small>
+                  </label>
+                </div>
+                {profileFields.fields.slice(1).map((profile, offset) => {
+                  const index = offset + 1;
+                  return (
+                    <div className="profile-editor-card" key={profile.id}>
+                      <div className="profile-editor-head">
+                        <strong>Mundo {index + 1}</strong>
+                        <button
+                          className="icon-button danger-quiet"
+                          type="button"
+                          aria-label={`Remover ${profile.name}`}
+                          onClick={() => profileFields.remove(index)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                      <div className="form-grid">
+                        <label className="field-label">
+                          Nome do mundo
+                          <input {...form.register(`profiles.${index}.name`)} />
+                        </label>
+                        <label className="field-label">
+                          Arquivo de inicialização
+                          <input {...form.register(`profiles.${index}.executablePath`)} />
+                        </label>
+                        <label className="field-label">
+                          Diretório de trabalho
+                          <input {...form.register(`profiles.${index}.workingDirectory`)} />
+                        </label>
+                        <label className="field-label">
+                          Diretório exato do save
+                          <input {...form.register(`profiles.${index}.saveDirectory`)} />
+                          <small>Obrigatório para criar backup deste mundo.</small>
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
               {currentAdapter === "enshrouded" && (
                 <div className="form-grid">
@@ -735,12 +868,12 @@ function App() {
     setAuthenticated(true);
     await refresh();
   };
-  const doAction = async (id: string, action: "start" | "stop" | "restart") => {
+  const doAction = async (id: string, action: "start" | "stop" | "restart", profileId?: string) => {
     const actionName = { start: "iniciar", stop: "encerrar", restart: "reiniciar" }[action];
     if (action !== "start" && !window.confirm(`Confirmar ${actionName} o servidor ${id}?`)) return;
     setBusyId(id);
     try {
-      await api.serverAction(id, action);
+      await api.serverAction(id, action, profileId);
       await refresh();
       showToast(`Ação de ${actionName} solicitada.`);
     } catch (error) {
@@ -972,7 +1105,7 @@ function App() {
                         key={server.id}
                         server={server}
                         busy={busyId === server.id}
-                        onAction={(id, action) => void doAction(id, action)}
+                        onAction={(id, action, profileId) => void doAction(id, action, profileId)}
                         onEdit={(value) => setFormServer(value)}
                         onRemove={(value) => void removeServer(value)}
                         onPlayers={(value) => void viewPlayers(value)}
@@ -1066,7 +1199,7 @@ function App() {
                       key={server.id}
                       server={server}
                       busy={busyId === server.id}
-                      onAction={(id, action) => void doAction(id, action)}
+                        onAction={(id, action, profileId) => void doAction(id, action, profileId)}
                       onEdit={(value) => setFormServer(value)}
                       onRemove={(value) => void removeServer(value)}
                       onPlayers={(value) => void viewPlayers(value)}

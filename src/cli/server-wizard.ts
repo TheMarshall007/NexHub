@@ -1,7 +1,7 @@
 import path from "node:path";
 import { cancel, intro, isCancel, log, note, outro, select, text } from "@clack/prompts";
 import { z } from "zod";
-import type { ServerConfig } from "../domain/server.js";
+import { serverLaunchProfileSchema, type ServerConfig } from "../domain/server.js";
 import { normalizeUserPath } from "../security/paths.js";
 import { ServerService } from "../services/server-service.js";
 
@@ -34,6 +34,8 @@ const labels: Partial<Record<Key, string>> = {
   description: "Descrição",
   executablePath: "Executável ou script",
   workingDirectory: "Diretório de trabalho",
+  saveDirectory: "Diretório do save do mundo principal (opcional)",
+  profiles: "Perfis de mundos em JSON",
   args: "Argumentos JSON",
   environmentReferences: "Referências de ambiente JSON",
   shutdownInput: "Linha stdin para encerrar (opcional)",
@@ -62,6 +64,8 @@ const visibleFields: Key[] = [
   "description",
   "executablePath",
   "workingDirectory",
+  "saveDirectory",
+  "profiles",
   "args",
   "environmentReferences",
   "shutdownInput",
@@ -136,7 +140,13 @@ export async function runServerWizard(
 
   const askText = async (key: Key, parser: Parser, placeholder?: string): Promise<boolean> => {
     let defaultInput =
-      draft[key] === undefined ? "" : typeof draft[key] === "string" ? (draft[key] as string) : String(draft[key]);
+      draft[key] === undefined
+        ? ""
+        : typeof draft[key] === "string"
+          ? (draft[key] as string)
+          : key === "profiles"
+            ? JSON.stringify(draft[key], null, 2)
+            : String(draft[key]);
     while (true) {
       const answer = await text({
         message: labels[key] ?? key,
@@ -242,6 +252,19 @@ export async function runServerWizard(
       case "saveDirectory":
       case "logDirectory":
         return askText(key, (raw) => ({ value: raw.trim() || undefined }), "- para omitir");
+      case "profiles":
+        return askText(
+          key,
+          (raw) => {
+            try {
+              const result = z.array(serverLaunchProfileSchema).min(1).max(16).safeParse(JSON.parse(raw));
+              return result.success ? { value: result.data } : { error: `Perfis inválidos: ${failure(result.error)}` };
+            } catch {
+              return { error: "Informe um array JSON de perfis ou use [] para criar o perfil padrão." };
+            }
+          },
+          "[] para criar o perfil padrão",
+        );
       case "description":
       case "publicHost":
       case "shutdownInput":

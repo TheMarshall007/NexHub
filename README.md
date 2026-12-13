@@ -57,6 +57,14 @@ O painel administra cadastros, diretórios autorizados, manutenção, consulta d
 
 `WEB_ADMIN_ENABLED=false` desativa o painel. `WEB_ADMIN_PORT` muda a porta local (1024?65535; padr?o 3210). Fa?a `npm.cmd run setup` antes de registrar o aplicativo no Agendador do Windows, para criar e guardar o token em um terminal vis?vel.
 
+## Perfis de mundo e backups
+
+Um cadastro pode conter até 16 perfis de mundo. Cada perfil armazena um nome, o launcher, a pasta de trabalho e o caminho exato do save. Cadastros antigos são migrados para um perfil padrão sem alterar os arquivos ou saves existentes. Se houver mais de um perfil, escolha o mundo no painel web ou no comando `/start`; o NexHost guarda o perfil ativo junto da sessão para retomar a identificação após reiniciar.
+
+Gerentes e administradores podem criar uma cópia local pelo comando Discord `/backup`, escolhendo o servidor e o mundo. O servidor precisa estar confirmado como offline e sem processo gerenciado. O NexHost arquiva somente a pasta de save em `DATA_DIR/backups/servers/<servidor>/<perfil>`, limita cada mundo às duas cópias mais recentes e exige intervalo mínimo de seis horas entre cópias. A cópia nova é validada antes da limpeza das antigas. Os arquivos não são enviados ao Discord nem expostos no painel.
+
+Cada perfil precisa ter `saveDirectory` configurado para permitir backup. O caminho deve estar dentro de `ALLOWED_SERVER_ROOTS`; links simbólicos e saves vazios são recusados. O NexHost não inicia, para ou altera o servidor para criar o backup.
+
 ## Variáveis de ambiente
 
 | Variável                            | Uso                                                                                                        |

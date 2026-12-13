@@ -57,8 +57,11 @@ function loopback(remoteAddress: string | undefined): boolean {
 }
 
 function serverView(server: ServerRecord, options: AdminApiOptions, startAssessment?: ServerStartAssessment) {
+  const activeProfileId = options.repository.getManagedProcess(server.id)?.profileId ?? null;
   return {
     ...server,
+    activeProfileId,
+    activeProfileName: server.profiles.find((profile) => profile.id === activeProfileId)?.name ?? null,
     createdAt: server.createdAt,
     updatedAt: server.updatedAt,
     hasRcon: Boolean(server.rconPort && server.rconPasswordEnv),
@@ -256,7 +259,7 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     if (!input.success)
       return invalid(reply, input.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "));
     try {
-      const server = await options.service.update(id, input.data);
+      const server = await options.processManager.withOfflineServerLock(id, () => options.service.update(id, input.data));
       options.repository.audit("web.server.updated", id, "local-web", { adapter: server.adapter });
       return { server: serverView(options.repository.get(id)!, options) };
     } catch (error) {
@@ -269,9 +272,11 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
     const server = options.repository.get(id);
     if (!server) return invalid(reply, "Server not found.", 404);
-    if (server.state !== "OFFLINE" || options.processManager.isManaged(id))
-      return invalid(reply, "Stop and reconcile the server before removing its registration.", 409);
-    options.service.remove(id);
+    try {
+      await options.processManager.withOfflineServerLock(id, async () => options.service.remove(id));
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Server removal failed.", 409);
+    }
     options.repository.audit("web.server.removed", id, "local-web");
     return reply.code(204).send();
   });
@@ -291,7 +296,11 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
       const server = options.repository.get(id);
       if (!server) return invalid(reply, "Server not found.", 404);
       try {
-        if (action === "start") await options.processManager.start(server, "local-web");
+        if (action === "start") {
+          const body = z.object({ profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/).optional() }).safeParse(request.body ?? {});
+          if (!body.success) return invalid(reply, "Perfil de mundo inválido.");
+          await options.processManager.start(server, "local-web", body.data.profileId);
+        }
         else if (action === "stop") await options.processManager.stop(server, "local-web");
         else await options.processManager.restart(server, "local-web");
         return { server: serverView(options.repository.get(id)!, options) };

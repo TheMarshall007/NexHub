@@ -275,6 +275,82 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(9)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        CREATE TABLE server_profiles (
+          id TEXT PRIMARY KEY,
+          server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          executable_path TEXT NOT NULL,
+          working_directory TEXT NOT NULL,
+          save_directory TEXT,
+          args_json TEXT NOT NULL DEFAULT '[]',
+          is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0, 1)),
+          created_at TEXT NOT NULL,
+          UNIQUE(server_id, id),
+          UNIQUE(server_id, name)
+        ) STRICT;
+        CREATE UNIQUE INDEX server_profiles_default_idx ON server_profiles(server_id) WHERE is_default = 1;
+        INSERT INTO server_profiles (
+          id, server_id, name, executable_path, working_directory, save_directory, args_json, is_default, created_at
+        )
+        SELECT 'default-' || id, id, name, executable_path, working_directory, save_directory, args_json, 1, created_at
+        FROM servers;
+      `);
+      const processColumns = new Set(
+        (database.prepare("PRAGMA table_info(managed_processes)").all() as { name: string }[]).map((row) => row.name),
+      );
+      if (!processColumns.has("profile_id")) {
+        database.exec("ALTER TABLE managed_processes ADD COLUMN profile_id TEXT REFERENCES server_profiles(id) ON DELETE SET NULL");
+      }
+      database.exec(`
+        UPDATE managed_processes SET profile_id = 'default-' || server_id WHERE profile_id IS NULL;
+      `);
+      const sessionColumns = new Set(
+        (database.prepare("PRAGMA table_info(server_sessions)").all() as { name: string }[]).map((row) => row.name),
+      );
+      if (!sessionColumns.has("profile_id")) {
+        database.exec("ALTER TABLE server_sessions ADD COLUMN profile_id TEXT REFERENCES server_profiles(id) ON DELETE SET NULL");
+      }
+      database.exec(`UPDATE server_sessions SET profile_id = 'default-' || server_id WHERE profile_id IS NULL`);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(10)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        CREATE TABLE server_backups (
+          id TEXT PRIMARY KEY,
+          server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE RESTRICT,
+          profile_id TEXT NOT NULL,
+          archive_path TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL CHECK(size_bytes > 0),
+          sha256 TEXT NOT NULL,
+          FOREIGN KEY (server_id, profile_id) REFERENCES server_profiles(server_id, id) ON DELETE RESTRICT
+        ) STRICT;
+        CREATE INDEX server_backups_profile_created_idx ON server_backups(profile_id, created_at DESC);
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (10, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

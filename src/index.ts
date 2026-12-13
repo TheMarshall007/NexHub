@@ -3,6 +3,7 @@ import path from "node:path";
 import { openDatabase, migrateDatabase } from "./db/database.js";
 import { ServerRepository } from "./db/server-repository.js";
 import { ProcessManager } from "./services/process-manager.js";
+import { BackupService } from "./services/backup-service.js";
 import { createBot } from "./discord/bot.js";
 import { config } from "./config.js";
 import { logger } from "./logging/logger.js";
@@ -100,6 +101,10 @@ async function main(): Promise<void> {
     const roots = () => repository.getSetting<string[]>("allowedServerRoots") ?? config.allowedServerRoots;
     const service = new ServerService(repository, roots);
     const processManager = new ProcessManager(repository);
+    const backupService = new BackupService(repository, {
+      dataDirectory: config.dataDir,
+      allowedRoots: roots,
+    });
     await processManager.reconcilePersistedProcesses();
     processManager.startProcessMonitoring();
 
@@ -117,7 +122,7 @@ async function main(): Promise<void> {
     }
 
     if (config.discordToken && config.guildId) {
-      client = createBot(repository, processManager);
+      client = createBot(repository, processManager, backupService);
       try {
         await client.login(config.discordToken);
       } catch {

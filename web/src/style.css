@@ -665,6 +665,9 @@ textarea:focus-visible {
   align-items: center;
   gap: 5px;
 }
+.launch-profile-select {
+  margin: 11px 0 8px;
+}
 .server-card-footer .button {
   min-height: 29px;
   padding: 0 9px;
@@ -1144,6 +1147,42 @@ tr:last-child td {
 .section-title p {
   margin: 4px 0 0;
   color: var(--muted);
+  font-size: 9px;
+}
+.profile-editor {
+  display: grid;
+  gap: 11px;
+  margin-top: 16px;
+  padding: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
+.profile-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.profile-editor-head h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 10px;
+}
+.profile-editor-head p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.45;
+}
+.profile-editor-card {
+  display: grid;
+  gap: 10px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border-soft);
+}
+.profile-editor-card > .profile-editor-head strong {
+  color: var(--text);
   font-size: 9px;
 }
 .form-grid {

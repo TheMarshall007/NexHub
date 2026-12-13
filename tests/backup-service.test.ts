@@ -1,0 +1,102 @@
+import path from "node:path";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { afterEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { migrateDatabase } from "../src/db/database.js";
+import { ServerRepository } from "../src/db/server-repository.js";
+import { BackupService } from "../src/services/backup-service.js";
+
+const databases: Database.Database[] = [];
+const folders: string[] = [];
+
+async function fixture() {
+  const root = await mkdtemp(path.join(tmpdir(), "nexhost-backup-test-"));
+  folders.push(root);
+  const saves = path.join(root, "saves");
+  const data = path.join(root, "data");
+  await mkdir(saves, { recursive: true });
+  await writeFile(path.join(saves, "map.bin"), "fixture save");
+  const database = new Database(":memory:");
+  databases.push(database);
+  migrateDatabase(database);
+  const repository = new ServerRepository(database);
+  repository.add({
+    id: "world-test",
+    name: "Test Server",
+    game: "Fixture",
+    adapter: "generic",
+    executablePath: path.join(root, "server.exe"),
+    workingDirectory: root,
+    saveDirectory: saves,
+    profiles: [{
+      id: "world-main",
+      name: "Main World",
+      executablePath: path.join(root, "server.exe"),
+      workingDirectory: root,
+      saveDirectory: saves,
+      args: [],
+    }],
+  });
+  let currentTime = new Date("2026-12-13T12:00:00.000Z");
+  const createArchive = async (_source: string, archive: string) => {
+    const bytes = Buffer.alloc(32);
+    Buffer.from([0x50, 0x4b, 0x03, 0x04]).copy(bytes);
+    await writeFile(archive, bytes);
+  };
+  const service = new BackupService(repository, {
+    dataDirectory: data,
+    allowedRoots: [root],
+    createArchive,
+    now: () => currentTime,
+  });
+  return {
+    repository,
+    service,
+    saves,
+    setTime: (time: Date) => { currentTime = time; },
+  };
+}
+
+afterEach(async () => {
+  for (const database of databases.splice(0)) database.close();
+  for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true });
+});
+
+describe("save backups", () => {
+  it("requires confirmed OFFLINE state and a save profile", async () => {
+    const { repository, service } = await fixture();
+    repository.setState("world-test", "RUNNING");
+    await expect(service.create("world-test", "world-main", "manager")).rejects.toThrow("OFFLINE");
+    repository.setState("world-test", "OFFLINE");
+    await expect(service.create("world-test", "missing-world", "manager")).rejects.toThrow("não pertence");
+  });
+
+  it("enforces six hours per world and retains only the two newest backups", async () => {
+    const { repository, service, setTime } = await fixture();
+    const first = await service.create("world-test", "world-main", "manager");
+    await expect(service.create("world-test", "world-main", "manager")).rejects.toThrow("recentemente");
+
+    setTime(new Date("2026-12-13T18:00:00.000Z"));
+    const second = await service.create("world-test", "world-main", "manager");
+    expect(second.removedOlderBackups).toBe(0);
+
+    setTime(new Date("2026-12-14T00:00:00.000Z"));
+    const third = await service.create("world-test", "world-main", "manager");
+    expect(third.removedOlderBackups).toBe(1);
+    expect(repository.listBackups("world-main").map((backup) => backup.id)).toEqual([third.backup.id, second.backup.id]);
+    await expect(readFile(first.backup.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(third.backup.archivePath)).toHaveLength(32);
+  });
+
+  it("does not register a backup if archive creation fails", async () => {
+    const { repository, saves } = await fixture();
+    const broken = new BackupService(repository, {
+      dataDirectory: path.join(path.dirname(saves), "failed-data"),
+      allowedRoots: [path.dirname(saves)],
+      createArchive: async () => { throw new Error("archive failed"); },
+    });
+    await expect(broken.create("world-test", "world-main", "manager")).rejects.toThrow("archive failed");
+    expect(repository.listBackups("world-main")).toEqual([]);
+  });
+});
