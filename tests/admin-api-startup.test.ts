@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { migrateDatabase } from "../src/db/database.js";
 import { ServerRepository } from "../src/db/server-repository.js";
 import { ProcessManager } from "../src/services/process-manager.js";
+import { BackupService } from "../src/services/backup-service.js";
 import { ServerService } from "../src/services/server-service.js";
 import { startAdminApi } from "../src/web/admin-api.js";
 import { initializeWebToken } from "../src/web/auth.js";
@@ -26,11 +27,13 @@ function apiOptions(dataDir: string) {
   const repository = new ServerRepository(database);
   const service = new ServerService(repository, []);
   const processManager = new ProcessManager(repository, { processInspector: async () => [] });
+  const backupService = new BackupService(repository, { dataDirectory: dataDir, allowedRoots: [] });
   return {
     dataDir,
     repository,
     service,
     processManager,
+    backupService,
     port: 0,
     staticDirectory: path.join(dataDir, "missing-web-dist"),
     discordStatus: () => ({ configured: false, connected: false, user: null }),

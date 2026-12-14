@@ -351,6 +351,23 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(11)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        ALTER TABLE server_backups ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'
+          CHECK(kind IN ('manual', 'restore-safety'));
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (11, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

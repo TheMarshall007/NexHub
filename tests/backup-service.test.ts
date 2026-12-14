@@ -48,6 +48,10 @@ async function fixture() {
     dataDirectory: data,
     allowedRoots: [root],
     createArchive,
+    extractArchive: async (_archive, destination) => {
+      await mkdir(destination, { recursive: true });
+      await writeFile(path.join(destination, "map.bin"), "restored fixture save");
+    },
     now: () => currentTime,
   });
   return {
@@ -98,5 +102,31 @@ describe("save backups", () => {
     });
     await expect(broken.create("world-test", "world-main", "manager")).rejects.toThrow("archive failed");
     expect(repository.listBackups("world-main")).toEqual([]);
+  });
+
+  it("restores only while offline and creates a safety copy of the current save", async () => {
+    const { repository, service, saves } = await fixture();
+    const backup = await service.create("world-test", "world-main", "manager");
+    repository.setState("world-test", "RUNNING");
+    await expect(service.restore("world-test", backup.backup.id, "manager")).rejects.toThrow("OFFLINE");
+
+    repository.setState("world-test", "OFFLINE");
+    const restored = await service.restore("world-test", backup.backup.id, "manager");
+    expect(await readFile(path.join(saves, "map.bin"), "utf8")).toBe("restored fixture save");
+    expect(restored.safetyBackup?.kind).toBe("restore-safety");
+    expect(repository.listBackups("world-main")).toHaveLength(2);
+    expect(service.list("world-test").map((item) => item.kind)).toContain("restore-safety");
+  });
+
+  it("leaves the current save untouched when archive extraction fails", async () => {
+    const { repository, service, saves } = await fixture();
+    const backup = await service.create("world-test", "world-main", "manager");
+    const failing = new BackupService(repository, {
+      dataDirectory: path.join(path.dirname(saves), "data"),
+      allowedRoots: [path.dirname(saves)],
+      extractArchive: async () => { throw new Error("damaged archive"); },
+    });
+    await expect(failing.restore("world-test", backup.backup.id, "manager")).rejects.toThrow("damaged archive");
+    expect(await readFile(path.join(saves, "map.bin"), "utf8")).toBe("fixture save");
   });
 });

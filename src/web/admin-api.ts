@@ -14,6 +14,7 @@ import { normalizeUserPath } from "../security/paths.js";
 import { ProcessManager } from "../services/process-manager.js";
 import type { ServerStartAssessment } from "../services/process-manager.js";
 import { ServerService } from "../services/server-service.js";
+import { BackupService } from "../services/backup-service.js";
 import { loadWebAuth } from "./auth.js";
 import { z } from "zod";
 
@@ -29,6 +30,7 @@ export interface AdminApiOptions {
   repository: ServerRepository;
   service: ServerService;
   processManager: ProcessManager;
+  backupService: BackupService;
   dataDir?: string;
   port?: number;
   adminToken?: string;
@@ -288,6 +290,49 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     const supported = options.processManager.supportsPlayerList(server);
     const players = supported ? await options.processManager.getPlayers(server) : null;
     return { players, supported };
+  });
+
+  app.get("/api/backups", { preHandler: adminPreHandler }, async () => ({
+    backups: options.repository.list().flatMap((server) => options.backupService.list(server.id)),
+    progress: options.backupService.listProgress(),
+  }));
+
+  app.get("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    if (!options.repository.get(id)) return invalid(reply, "Server not found.", 404);
+    return {
+      backups: options.backupService.list(id),
+      progress: options.backupService.listProgress().filter((item) => item.serverId === id),
+    };
+  });
+
+  app.post("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    const body = z.object({ profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/) }).safeParse(request.body);
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    if (!body.success) return invalid(reply, "Mundo inválido.");
+    try {
+      const result = await options.processManager.withOfflineServerLock(id, () =>
+        options.backupService.create(id, body.data.profileId, "local-web"),
+      );
+      return reply.code(201).send({ backup: options.backupService.list(id).find((item) => item.id === result.backup.id), removedOlderBackups: result.removedOlderBackups, warning: result.retentionWarning });
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Backup falhou.", 409);
+    }
+  });
+
+  app.post("/api/servers/:id/backups/:backupId/restore", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, backupId } = request.params as { id: string; backupId: string };
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    try {
+      const result = await options.processManager.withOfflineServerLock(id, () =>
+        options.backupService.restore(id, backupId, "local-web"),
+      );
+      return { backup: result.backup, safetyBackup: result.safetyBackup, warning: result.warning };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Restauração falhou.", 409);
+    }
   });
 
   for (const action of ["start", "stop", "restart"] as const) {

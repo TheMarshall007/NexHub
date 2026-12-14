@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
   Activity,
+  Archive,
   ArrowDownToLine,
   ArrowUpRight,
   Check,
@@ -27,6 +28,7 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   Settings2,
   ShieldCheck,
@@ -37,7 +39,7 @@ import {
 } from "lucide-react";
 import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
 import { parseEnshroudedConfig } from "../../src/adapters/enshrouded-config.js";
-import { api, authStatus, login, logout, type Overview, type ServerItem } from "./api";
+import { api, authStatus, login, logout, type BackupProgress, type BackupSummary, type Overview, type ServerItem } from "./api";
 
 type Page = "overview" | "servers" | "settings" | "discord" | "logs";
 type FormInput = z.input<typeof serverConfigSchema>;
@@ -52,6 +54,12 @@ const nav: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
 
 function formatMb(value: number): string {
   return value >= 1024 ? `${(value / 1024).toFixed(1)} GB` : `${value} MB`;
+}
+
+function formatBytes(value: number): string {
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(value / 1024))} KB`;
 }
 
 function formatUptime(seconds: number): string {
@@ -172,6 +180,10 @@ function ServerCard({
   onRemove,
   onPlayers,
   onMaintenance,
+  backups,
+  progress,
+  onBackup,
+  onRestore,
   busy,
 }: {
   server: ServerItem;
@@ -180,6 +192,10 @@ function ServerCard({
   onRemove: (server: ServerItem) => void;
   onPlayers: (server: ServerItem) => void;
   onMaintenance: (server: ServerItem) => void;
+  backups: BackupSummary[];
+  progress?: BackupProgress;
+  onBackup: (server: ServerItem, profileId: string) => void;
+  onRestore: (server: ServerItem, backup: BackupSummary) => void;
   busy: boolean;
 }) {
   const [selectedProfileId, setSelectedProfileId] = useState(server.profiles[0]?.id ?? `default-${server.id}`);
@@ -189,6 +205,9 @@ function ServerCard({
     !server.maintenance.enabled &&
     server.startBlockers.length === 0;
   const canStop = server.managed && server.supportsShutdown && ["RUNNING", "ONLINE"].includes(server.state);
+  const offline = server.state === "OFFLINE" && !server.managed;
+  const selectedProfile = server.profiles.find((profile) => profile.id === selectedProfileId) ?? server.profiles[0];
+  const selectedBackups = backups.filter((backup) => backup.profileId === selectedProfile?.id);
   return (
     <article className="server-card">
       <div className="server-card-head">
@@ -275,6 +294,28 @@ function ServerCard({
         <button className="icon-button danger-quiet" title="Remover cadastro" onClick={() => onRemove(server)}>
           <Trash2 size={16} />
         </button>
+      </div>
+      <div className="backup-tools">
+        <Button disabled={!offline || busy || !selectedProfile?.saveDirectory || Boolean(progress)} onClick={() => selectedProfile && onBackup(server, selectedProfile.id)}>
+          <Archive size={14} /> Criar backup
+        </Button>
+        <span>{selectedProfile?.name ?? "Mundo principal"}</span>
+      </div>
+      {progress && (
+        <div className="backup-progress" role="status" aria-live="polite">
+          <div><span>{progress.action === "backup" ? "Backup" : "Restauração"} · {progress.message ?? progress.stage}</span><strong>{progress.percent}%</strong></div>
+          <progress max={100} value={progress.percent} />
+          {progress.totalFiles > 0 && <small>{progress.filesCompleted.toLocaleString("pt-BR")} / {progress.totalFiles.toLocaleString("pt-BR")} arquivos</small>}
+        </div>
+      )}
+      <div className="backup-history">
+        <strong>Backups deste mundo ({selectedBackups.length})</strong>
+        {selectedBackups.length ? selectedBackups.map((backup) => (
+          <div className="backup-row" key={backup.id}>
+            <span>{new Date(backup.createdAt).toLocaleString("pt-BR")} · {formatBytes(backup.sizeBytes)}{backup.kind === "restore-safety" ? " · segurança" : ""}</span>
+            <Button disabled={!offline || busy || Boolean(progress)} onClick={() => onRestore(server, backup)}><RotateCcw size={13} /> Restaurar</Button>
+          </div>
+        )) : <small>Nenhum backup para este mundo.</small>}
       </div>
       {server.startBlockers.length > 0 && (
         <div className="card-hint start-blockers" role="status">
@@ -812,6 +853,7 @@ function App() {
     discord: Overview["discord"];
   }>();
   const [logs, setLogs] = useState<Awaited<ReturnType<typeof api.logs>>>();
+  const [backupState, setBackupState] = useState<Awaited<ReturnType<typeof api.backups>>>({ backups: [], progress: [] });
   const [page, setPage] = useState<Page>("overview");
   const [formServer, setFormServer] = useState<ServerItem | null | undefined>();
   const [toast, setToast] = useState<{ message: string; error?: boolean }>();
@@ -832,14 +874,16 @@ function App() {
   }, [theme]);
 
   const refresh = useCallback(async () => {
-    const [nextOverview, nextSettings, nextLogs] = await Promise.all([
+    const [nextOverview, nextSettings, nextLogs, nextBackups] = await Promise.all([
       api.getOverview(),
       api.getSettings(),
       api.logs(),
+      api.backups(),
     ]);
     setOverview(nextOverview);
     setSettings(nextSettings);
     setLogs(nextLogs);
+    setBackupState(nextBackups);
   }, []);
 
   useEffect(() => {
@@ -854,9 +898,9 @@ function App() {
     if (!authenticated || formServer !== undefined) return;
     const timer = window.setInterval(() => {
       void refresh().catch((error) => showToast(error, true));
-    }, 15_000);
+    }, backupState.progress.length ? 1000 : 15_000);
     return () => window.clearInterval(timer);
-  }, [authenticated, formServer, refresh]);
+  }, [authenticated, backupState.progress.length, formServer, refresh]);
 
   const showToast = (error: unknown, isError = false) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -881,6 +925,27 @@ function App() {
     } finally {
       setBusyId(undefined);
     }
+  };
+  const doBackup = async (server: ServerItem, profileId: string) => {
+    setBusyId(server.id);
+    const poll = window.setInterval(() => { void api.backups().then(setBackupState).catch(() => undefined); }, 900);
+    try {
+      await api.createBackup(server.id, profileId);
+      await refresh();
+      showToast("Backup criado.");
+    } catch (error) { showToast(error, true); }
+    finally { window.clearInterval(poll); setBusyId(undefined); }
+  };
+  const doRestore = async (server: ServerItem, backup: BackupSummary) => {
+    if (!window.confirm(`Restaurar ${backup.profileName} para a cópia de ${new Date(backup.createdAt).toLocaleString("pt-BR")}? O save atual será guardado automaticamente como cópia de segurança.`)) return;
+    setBusyId(server.id);
+    const poll = window.setInterval(() => { void api.backups().then(setBackupState).catch(() => undefined); }, 900);
+    try {
+      const result = await api.restoreBackup(server.id, backup.id);
+      await refresh();
+      showToast(result.warning ?? "Mundo restaurado; uma cópia do save anterior foi preservada.");
+    } catch (error) { showToast(error, true); }
+    finally { window.clearInterval(poll); setBusyId(undefined); }
   };
   const removeServer = async (server: ServerItem) => {
     if (!window.confirm(`Remover o cadastro “${server.name}”? O processo do jogo não será encerrado.`)) return;
@@ -1110,6 +1175,10 @@ function App() {
                         onRemove={(value) => void removeServer(value)}
                         onPlayers={(value) => void viewPlayers(value)}
                         onMaintenance={(value) => void maintenance(value)}
+                        backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
+                        progress={backupState.progress.find((item) => item.serverId === server.id)}
+                        onBackup={(value, profileId) => void doBackup(value, profileId)}
+                        onRestore={(value, backup) => void doRestore(value, backup)}
                       />
                     ))}
                   </div>
@@ -1204,6 +1273,10 @@ function App() {
                       onRemove={(value) => void removeServer(value)}
                       onPlayers={(value) => void viewPlayers(value)}
                       onMaintenance={(value) => void maintenance(value)}
+                      backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
+                      progress={backupState.progress.find((item) => item.serverId === server.id)}
+                      onBackup={(value, profileId) => void doBackup(value, profileId)}
+                      onRestore={(value, backup) => void doRestore(value, backup)}
                     />
                   ))}
                 </div>

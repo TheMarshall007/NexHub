@@ -22,6 +22,11 @@ export interface ServerBackupRecord {
   createdAt: string;
   sizeBytes: number;
   sha256: string;
+  kind?: "manual" | "restore-safety";
+}
+
+export interface ServerBackupSummary extends Omit<ServerBackupRecord, "archivePath"> {
+  profileName: string;
 }
 
 type DbRow = {
@@ -519,7 +524,7 @@ export class ServerRepository {
     return (
       this.database
         .prepare(
-          `SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256
+          `SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind
            FROM server_backups WHERE profile_id = ? ORDER BY created_at DESC, id DESC`,
         )
         .all(profileId) as {
@@ -530,6 +535,7 @@ export class ServerRepository {
         created_at: string;
         size_bytes: number;
         sha256: string;
+        kind: "manual" | "restore-safety";
       }[]
     ).map((row) => ({
       id: row.id,
@@ -539,14 +545,76 @@ export class ServerRepository {
       createdAt: row.created_at,
       sizeBytes: row.size_bytes,
       sha256: row.sha256,
+      kind: row.kind,
     }));
+  }
+
+  listServerBackups(serverId: string, profileId?: string): ServerBackupSummary[] {
+    return (
+      this.database
+        .prepare(
+          `SELECT b.id, b.server_id, b.profile_id, p.name AS profile_name, b.archive_path, b.created_at,
+                  b.size_bytes, b.sha256, b.kind
+           FROM server_backups b JOIN server_profiles p ON p.id = b.profile_id AND p.server_id = b.server_id
+           WHERE b.server_id = ? AND (? IS NULL OR b.profile_id = ?)
+           ORDER BY b.created_at DESC, b.id DESC`,
+        )
+        .all(serverId, profileId ?? null, profileId ?? null) as {
+        id: string;
+        server_id: string;
+        profile_id: string;
+        profile_name: string;
+        archive_path: string;
+        created_at: string;
+        size_bytes: number;
+        sha256: string;
+        kind: "manual" | "restore-safety";
+      }[]
+    ).map((row) => ({
+      id: row.id,
+      serverId: row.server_id,
+      profileId: row.profile_id,
+      profileName: row.profile_name,
+      archivePath: row.archive_path,
+      createdAt: row.created_at,
+      sizeBytes: row.size_bytes,
+      sha256: row.sha256,
+      kind: row.kind,
+    }));
+  }
+
+  getBackup(id: string): ServerBackupRecord | undefined {
+    const row = this.database
+      .prepare("SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind FROM server_backups WHERE id = ?")
+      .get(id) as {
+      id: string;
+      server_id: string;
+      profile_id: string;
+      archive_path: string;
+      created_at: string;
+      size_bytes: number;
+      sha256: string;
+      kind: "manual" | "restore-safety";
+    } | undefined;
+    return row
+      ? {
+          id: row.id,
+          serverId: row.server_id,
+          profileId: row.profile_id,
+          archivePath: row.archive_path,
+          createdAt: row.created_at,
+          sizeBytes: row.size_bytes,
+          sha256: row.sha256,
+          kind: row.kind,
+        }
+      : undefined;
   }
 
   addBackup(backup: ServerBackupRecord): void {
     this.database
       .prepare(
-        `INSERT INTO server_backups(id, server_id, profile_id, archive_path, created_at, size_bytes, sha256)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO server_backups(id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         backup.id,
@@ -556,6 +624,7 @@ export class ServerRepository {
         backup.createdAt,
         backup.sizeBytes,
         backup.sha256,
+        backup.kind ?? "manual",
       );
   }
 

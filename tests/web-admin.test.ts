@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { migrateDatabase } from "../src/db/database.js";
 import { ServerRepository } from "../src/db/server-repository.js";
 import { ProcessManager } from "../src/services/process-manager.js";
+import { BackupService } from "../src/services/backup-service.js";
 import { ServerService } from "../src/services/server-service.js";
 import { buildAdminApi } from "../src/web/admin-api.js";
 import { initializeWebToken, loadWebAuth } from "../src/web/auth.js";
@@ -36,10 +37,12 @@ async function fixture() {
   const repository = new ServerRepository(database);
   const service = new ServerService(repository, [path.resolve("tests/fixtures")]);
   const processManager = new ProcessManager(repository, { processInspector: async () => [] });
+  const backupService = new BackupService(repository, { dataDirectory: os.tmpdir(), allowedRoots: [path.resolve("tests/fixtures")] });
   const app = await buildAdminApi({
     repository,
     service,
     processManager,
+    backupService,
     adminToken: token,
     sessionKey: Buffer.alloc(32, 7),
     port: 32109,

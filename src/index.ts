@@ -113,6 +113,7 @@ async function main(): Promise<void> {
         repository,
         service,
         processManager,
+        backupService,
         discordStatus: () => ({
           configured: Boolean(config.discordToken && config.guildId),
           connected: client?.isReady() ?? false,

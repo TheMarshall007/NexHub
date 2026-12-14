@@ -14,7 +14,7 @@ import {
 } from "discord.js";
 import type { ServerRepository } from "../db/server-repository.js";
 import type { ProcessManager } from "../services/process-manager.js";
-import type { BackupService } from "../services/backup-service.js";
+import type { BackupProgress, BackupService } from "../services/backup-service.js";
 import type { ServerRecord } from "../domain/server.js";
 import { config } from "../config.js";
 import { logger } from "../logging/logger.js";
@@ -60,6 +60,23 @@ function profileSelection(server: ServerRecord, action: "start" | "backup") {
   ];
 }
 
+function backupSelection(server: ServerRecord, backups: ReturnType<BackupService["list"]>) {
+  return [
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`sd:restore:${server.id}`)
+        .setPlaceholder("Selecione o backup para restaurar")
+        .setMinValues(1)
+        .setMaxValues(1)
+        .addOptions(backups.slice(0, 25).map((backup) => ({
+          label: `${backup.profileName} · ${new Date(backup.createdAt).toLocaleDateString("pt-BR")}`.slice(0, 100),
+          description: `${backup.kind === "restore-safety" ? "Cópia de segurança" : "Backup"} · ${(backup.sizeBytes / 1024 ** 2).toFixed(1)} MB`.slice(0, 100),
+          value: backup.id,
+        }))),
+    ),
+  ];
+}
+
 function formatBackupResult(name: string, result: Awaited<ReturnType<BackupService["create"]>>): string {
   const size =
     result.backup.sizeBytes >= 1024 * 1024
@@ -73,6 +90,26 @@ function formatBackupResult(name: string, result: Awaited<ReturnType<BackupServi
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+function formatBackupProgress(progress: BackupProgress): string {
+  const action = progress.action === "backup" ? "Backup" : "RestauraÃ§Ã£o";
+  return `**${action} · ${progress.profileName}**\n${progress.message ?? "Processando"}\n${progress.percent}%${progress.totalFiles ? ` · ${progress.filesCompleted.toLocaleString("pt-BR")}/${progress.totalFiles.toLocaleString("pt-BR")} arquivos` : ""}`;
+}
+
+function formatBackupList(serverName: string, backups: ReturnType<BackupService["list"]>): string {
+  if (!backups.length) return `Nenhum backup encontrado para **${serverName}**.`;
+  const lines = backups.slice(0, 18).map((backup) => {
+    const size = backup.sizeBytes >= 1024 ** 3 ? `${(backup.sizeBytes / 1024 ** 3).toFixed(1)} GB` : `${(backup.sizeBytes / 1024 ** 2).toFixed(1)} MB`;
+    const date = new Date(backup.createdAt).toLocaleString("pt-BR");
+    return `• **${backup.profileName}** · ${date} · ${size}${backup.kind === "restore-safety" ? " · cópia de segurança" : ""}`;
+  });
+  return [`Backups de **${serverName}**:`, ...lines, backups.length > lines.length ? `… e mais ${backups.length - lines.length}.` : ""].filter(Boolean).join("\n").slice(0, 1950);
+}
+
+function formatRestoreResult(result: Awaited<ReturnType<BackupService["restore"]>>): string {
+  const safety = result.safetyBackup ? ` Cópia de segurança do estado anterior criada em ${new Date(result.safetyBackup.createdAt).toLocaleString("pt-BR")}.` : "";
+  return `Mundo **${result.backup.profileName}** restaurado. O servidor permaneceu offline.${safety}${result.warning ? ` ${result.warning}` : ""}`;
 }
 
 export function createBot(
@@ -191,6 +228,35 @@ export function createBot(
         await interaction.reply({ content: "Servidor não encontrado ou desabilitado.", flags: MessageFlags.Ephemeral });
         return;
       }
+      if (interaction.commandName === "backups") {
+        if (!canManage(interaction)) {
+          repository.audit("discord.denied.backups", id, interaction.user.id);
+          await interaction.reply({ content: "Somente gerentes e administradores podem listar backups.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
+        await interaction.reply({ content: formatBackupList(server.name, backupService.list(server.id, profileId)), flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (interaction.commandName === "restore") {
+        if (!canManage(interaction)) {
+          repository.audit("discord.denied.restore", id, interaction.user.id);
+          await interaction.reply({ content: "Somente gerentes e administradores podem restaurar backups.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
+        const backups = backupService.list(server.id, profileId);
+        if (!backups.length) {
+          await interaction.reply({ content: `Nenhum backup disponível para **${server.name}**${profileId ? " neste mundo" : ""}.`, flags: MessageFlags.Ephemeral });
+          return;
+        }
+        await interaction.reply({
+          content: `Escolha a cópia que será restaurada em **${server.name}**. O servidor precisa estar confirmado OFFLINE; o save atual será preservado automaticamente.`,
+          components: backupSelection(server, backups),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
       if (interaction.commandName === "backup") {
         if (!canManage(interaction)) {
           repository.audit("discord.denied.backup", id, interaction.user.id);
@@ -210,9 +276,16 @@ export function createBot(
         try {
           const profile = server.profiles.find((item) => item.id === (profileId ?? server.profiles[0]?.id));
           if (!profile) throw new Error("O mundo selecionado não pertence a este servidor.");
+          let lastProgressUpdate = 0;
+          let progressUpdates = Promise.resolve();
           const result = await processManager.withOfflineServerLock(server.id, () =>
-            backupService.create(server.id, profile.id, interaction.user.id),
+            backupService.create(server.id, profile.id, interaction.user.id, (progress) => {
+              if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+              lastProgressUpdate = Date.now();
+              progressUpdates = progressUpdates.then(() => interaction.editReply(formatBackupProgress(progress))).then(() => undefined).catch(() => undefined);
+            }),
           );
+          await progressUpdates;
           await interaction.editReply(formatBackupResult(profile.name, result));
         } catch (error) {
           await interaction.editReply(error instanceof Error ? error.message : "Não foi possível criar o backup.");
@@ -355,13 +428,52 @@ export function createBot(
             `Solicitação processada para **${profile.name}**. Estado: **${repository.get(server.id)?.state ?? "UNKNOWN"}**.`,
           );
         } else {
+          let lastProgressUpdate = 0;
+          let progressUpdates = Promise.resolve();
           const result = await processManager.withOfflineServerLock(server.id, () =>
-            backupService.create(server.id, profile.id, interaction.user.id),
+            backupService.create(server.id, profile.id, interaction.user.id, (progress) => {
+              if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+              lastProgressUpdate = Date.now();
+              progressUpdates = progressUpdates.then(() => interaction.editReply(formatBackupProgress(progress))).then(() => undefined).catch(() => undefined);
+            }),
           );
+          await progressUpdates;
           await interaction.editReply(formatBackupResult(profile.name, result));
         }
       } catch (error) {
         await interaction.editReply(error instanceof Error ? error.message : "Não foi possível concluir a solicitação.");
+      }
+      return;
+    }
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith("sd:restore:")) {
+      const [, , serverId] = interaction.customId.split(":");
+      const server = serverId ? repository.get(serverId) : undefined;
+      const backupId = interaction.values[0];
+      const backup = backupId ? repository.getBackup(backupId) : undefined;
+      if (!server || !backup || backup.serverId !== server.id) {
+        await interaction.reply({ content: "Servidor ou backup não encontrado.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (!canManage(interaction)) {
+        repository.audit("discord.denied.restore", server.id, interaction.user.id);
+        await interaction.reply({ content: "Somente gerentes e administradores podem restaurar backups.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        let lastProgressUpdate = 0;
+        let progressUpdates = Promise.resolve();
+        const result = await processManager.withOfflineServerLock(server.id, () =>
+          backupService.restore(server.id, backup.id, interaction.user.id, (progress) => {
+            if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+            lastProgressUpdate = Date.now();
+            progressUpdates = progressUpdates.then(() => interaction.editReply(formatBackupProgress(progress))).then(() => undefined).catch(() => undefined);
+          }),
+        );
+        await progressUpdates;
+        await interaction.editReply(formatRestoreResult(result));
+      } catch (error) {
+        await interaction.editReply(error instanceof Error ? error.message : "Falha ao restaurar o backup.");
       }
       return;
     }

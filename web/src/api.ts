@@ -74,6 +74,40 @@ export interface Overview {
   discord: { configured: boolean; connected: boolean; user: string | null };
 }
 
+export interface BackupSummary {
+  id: string;
+  serverId: string;
+  profileId: string;
+  profileName: string;
+  createdAt: string;
+  sizeBytes: number;
+  sha256: string;
+  kind: "manual" | "restore-safety";
+}
+
+export interface BackupProgress {
+  operationId: string;
+  serverId: string;
+  profileId: string;
+  profileName: string;
+  action: "backup" | "restore";
+  state: "running" | "complete" | "failed";
+  stage: string;
+  percent: number;
+  filesCompleted: number;
+  totalFiles: number;
+  bytesCompleted: number;
+  totalBytes: number;
+  startedAt: string;
+  updatedAt: string;
+  message?: string;
+}
+
+export interface BackupState {
+  backups: BackupSummary[];
+  progress: BackupProgress[];
+}
+
 let csrfToken: string | undefined;
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -134,6 +168,17 @@ export const api = {
     }),
   players: (id: string) =>
     request<{ players: string[] | null; supported: boolean }>(`/api/servers/${encodeURIComponent(id)}/players`),
+  backups: () => request<BackupState>("/api/backups"),
+  createBackup: (serverId: string, profileId: string) =>
+    request<{ backup: BackupSummary; removedOlderBackups: number; warning?: string }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups`,
+      { method: "POST", body: JSON.stringify({ profileId }) },
+    ),
+  restoreBackup: (serverId: string, backupId: string) =>
+    request<{ backup: BackupSummary; safetyBackup?: BackupSummary; warning?: string }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: "POST", body: "{}" },
+    ),
   logs: () =>
     request<{
       audit: {

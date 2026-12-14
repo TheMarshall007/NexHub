@@ -1,15 +1,40 @@
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import type { ServerRepository, ServerBackupRecord } from "../db/server-repository.js";
+import type { ServerBackupRecord, ServerBackupSummary, ServerRepository } from "../db/server-repository.js";
 import { resolveAuthorizedPath } from "../security/paths.js";
+import { createZipArchive, extractZipArchive, type ArchiveProgress } from "./backup-archive.js";
 
 const MINIMUM_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const MAX_BACKUPS_PER_PROFILE = 2;
-const ZIP_SCRIPT =
-  "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:NEXHOST_SAVE_SOURCE, $env:NEXHOST_ARCHIVE_PATH, [System.IO.Compression.CompressionLevel]::Optimal, $false)";
+
+export type BackupOperationStage =
+  | "preparing"
+  | "compressing"
+  | "validating"
+  | "retaining"
+  | "extracting"
+  | "preserving"
+  | "installing";
+
+export interface BackupProgress {
+  operationId: string;
+  serverId: string;
+  profileId: string;
+  profileName: string;
+  action: "backup" | "restore";
+  state: "running" | "complete" | "failed";
+  stage: BackupOperationStage;
+  percent: number;
+  filesCompleted: number;
+  totalFiles: number;
+  bytesCompleted: number;
+  totalBytes: number;
+  startedAt: string;
+  updatedAt: string;
+  message?: string;
+}
 
 export interface CreatedServerBackup {
   backup: ServerBackupRecord;
@@ -17,18 +42,39 @@ export interface CreatedServerBackup {
   retentionWarning?: string;
 }
 
+export interface RestoredServerBackup {
+  backup: ServerBackupSummary;
+  safetyBackup?: ServerBackupSummary;
+  removedOlderBackups: number;
+  warning?: string;
+}
+
 export interface BackupServiceOptions {
   dataDirectory: string;
   allowedRoots: readonly string[] | (() => readonly string[]);
-  createArchive?: (sourceDirectory: string, archivePath: string) => Promise<void>;
+  createArchive?: (sourceDirectory: string, archivePath: string, onProgress?: (progress: ArchiveProgress) => void) => Promise<void>;
+  extractArchive?: (archivePath: string, destinationDirectory: string, onProgress?: (progress: ArchiveProgress) => void) => Promise<void>;
   now?: () => Date;
 }
+
+type BackupProgressListener = (progress: BackupProgress) => void;
+type ArchiveOptions = {
+  kind: "manual" | "restore-safety";
+  checkCooldown: boolean;
+  prune: boolean;
+  protectedBackupIds?: readonly string[];
+  progressRange?: { start: number; end: number; stage: BackupOperationStage; message: string };
+  onProgress?: (progress: BackupProgress) => void;
+};
 
 export class BackupService {
   private readonly dataDirectory: string;
   private readonly allowedRoots: readonly string[] | (() => readonly string[]);
-  private readonly createArchive: (sourceDirectory: string, archivePath: string) => Promise<void>;
+  private readonly createArchive: NonNullable<BackupServiceOptions["createArchive"]>;
+  private readonly extractArchive: NonNullable<BackupServiceOptions["extractArchive"]>;
   private readonly now: () => Date;
+  private readonly progress = new Map<string, BackupProgress>();
+  private readonly progressListeners = new Set<BackupProgressListener>();
 
   constructor(
     private readonly repository: ServerRepository,
@@ -36,29 +82,215 @@ export class BackupService {
   ) {
     this.dataDirectory = path.resolve(options.dataDirectory);
     this.allowedRoots = options.allowedRoots;
-    this.createArchive = options.createArchive ?? createPowerShellZip;
+    this.createArchive = options.createArchive ?? createZipArchive;
+    this.extractArchive = options.extractArchive ?? extractZipArchive;
     this.now = options.now ?? (() => new Date());
   }
 
-  async create(serverId: string, profileId: string, actorId: string): Promise<CreatedServerBackup> {
+  subscribe(listener: BackupProgressListener): () => void {
+    this.progressListeners.add(listener);
+    return () => this.progressListeners.delete(listener);
+  }
+
+  listProgress(): BackupProgress[] {
+    return [...this.progress.values()].filter((item) => item.state === "running");
+  }
+
+  list(serverId: string, profileId?: string): ServerBackupSummary[] {
+    return this.repository.listServerBackups(serverId, profileId).map((item) => ({
+      id: item.id,
+      serverId: item.serverId,
+      profileId: item.profileId,
+      profileName: item.profileName,
+      createdAt: item.createdAt,
+      sizeBytes: item.sizeBytes,
+      sha256: item.sha256,
+      kind: item.kind ?? "manual",
+    }));
+  }
+
+  async create(
+    serverId: string,
+    profileId: string,
+    actorId: string,
+    onProgress?: (progress: BackupProgress) => void,
+  ): Promise<CreatedServerBackup> {
+    const operation = this.begin(serverId, profileId, "backup", onProgress);
+    try {
+      const created = await this.createArchiveRecord(serverId, profileId, actorId, operation, {
+        kind: "manual",
+        checkCooldown: true,
+        prune: true,
+        ...(onProgress ? { onProgress } : {}),
+      });
+      this.finish(operation, "complete", "Backup concluído.", onProgress);
+      return created;
+    } catch (error) {
+      this.finish(operation, "failed", error instanceof Error ? error.message : String(error), onProgress);
+      throw error;
+    }
+  }
+
+  async restore(
+    serverId: string,
+    backupId: string,
+    actorId: string,
+    onProgress?: (progress: BackupProgress) => void,
+  ): Promise<RestoredServerBackup> {
+    const selected = this.repository.getBackup(backupId);
+    if (!selected || selected.serverId !== serverId) throw new Error("Backup não encontrado para este servidor.");
+    const server = this.requireOfflineServer(serverId);
+    const profile = server.profiles.find((item) => item.id === selected.profileId);
+    if (!profile) throw new Error("O mundo deste backup não pertence mais ao servidor.");
+    if (!profile.saveDirectory) throw new Error(`O mundo “${profile.name}” não tem saveDirectory configurado.`);
+
+    const operation = this.begin(serverId, profile.id, "restore", onProgress);
+    let stageDirectory: string | undefined;
+    let previousDirectory: string | undefined;
+    let safetyBackup: ServerBackupRecord | undefined;
+    let currentMoved = false;
+    let restoreInstalled = false;
+    let warning: string | undefined;
+    try {
+      this.update(operation, { stage: "preparing", percent: 1, message: "Validando a cópia e o destino…" }, onProgress);
+      const roots = this.getAllowedRoots();
+      const target = await resolveSaveTarget(profile.saveDirectory, roots);
+      const archivePath = await this.resolveBackupArchive(selected);
+      const archiveDetails = await inspectZip(archivePath);
+      if (archiveDetails.sha256 !== selected.sha256 || archiveDetails.sizeBytes !== selected.sizeBytes) {
+        throw new Error("A cópia foi alterada ou está incompleta; a restauração foi cancelada.");
+      }
+      const stagingId = randomUUID();
+      stageDirectory = path.join(target.parentDirectory, `.nexhost-restore-${stagingId}-staging`);
+      previousDirectory = path.join(target.parentDirectory, `.nexhost-restore-${stagingId}-previous`);
+      await mkdir(stageDirectory, { recursive: false });
+
+      this.update(operation, { stage: "extracting", percent: 3, message: "Validando e extraindo os arquivos…" }, onProgress);
+      await this.extractArchive(archivePath, stageDirectory, (value) =>
+        this.update(operation, mapArchiveProgress(value, 3, 55, "extracting", "Extraindo cópia"), onProgress),
+      );
+      const restoredTree = await inspectSaveTree(stageDirectory);
+      if (restoredTree.files === 0) throw new Error("O backup não contém arquivos de save; nada foi restaurado.");
+
+      const currentExists = await directoryExists(target.saveDirectory);
+      if (currentExists) {
+        const currentTree = await inspectSaveTree(target.saveDirectory);
+        if (currentTree.files === 0) throw new Error("O save atual está vazio; restauração cancelada por segurança.");
+        this.update(operation, { stage: "preserving", percent: 58, message: "Criando cópia de segurança do save atual…" }, onProgress);
+        const safety = await this.createArchiveRecord(serverId, profile.id, actorId, operation, {
+          kind: "restore-safety",
+          checkCooldown: false,
+          prune: false,
+          ...(onProgress ? { onProgress } : {}),
+          progressRange: { start: 60, end: 88, stage: "preserving", message: "Preservando o save atual" },
+        });
+        safetyBackup = safety.backup;
+      }
+
+      this.update(operation, { stage: "installing", percent: 91, message: "Instalando o mundo escolhido…" }, onProgress);
+      if (currentExists) {
+        await rename(target.saveDirectory, previousDirectory);
+        currentMoved = true;
+      }
+      try {
+        await rename(stageDirectory, target.saveDirectory);
+        stageDirectory = undefined;
+        restoreInstalled = true;
+      } catch (error) {
+        if (currentMoved) {
+          try {
+            await rename(previousDirectory, target.saveDirectory);
+            currentMoved = false;
+          } catch {
+            throw new Error("A instalação falhou; o save anterior foi preservado para recuperação.");
+          }
+        }
+        throw new Error(`Não foi possível instalar o backup; o save anterior foi restaurado. ${error instanceof Error ? error.message : String(error)}`);
+      }
+
+      if (currentMoved) {
+        try {
+          await rm(previousDirectory, { recursive: true, force: true });
+          currentMoved = false;
+        } catch {
+          warning = "O mundo foi restaurado, mas uma pasta temporária de recuperação não pôde ser removida.";
+        }
+      }
+      const keep = [selected.id, ...(safetyBackup ? [safetyBackup.id] : [])];
+      const retention = await this.prune(profile.id, keep);
+      if (retention.warning) warning = [warning, retention.warning].filter(Boolean).join(" ");
+      try {
+        this.repository.audit("server.backup.restored", serverId, actorId, {
+          profileId: profile.id,
+          backupId: selected.id,
+          safetyBackupId: safetyBackup?.id ?? null,
+        });
+      } catch {
+        warning = [warning, "O mundo foi restaurado, mas o evento não pôde ser registrado na auditoria."].filter(Boolean).join(" ");
+      }
+      this.update(operation, { stage: "installing", percent: 100, message: "Restauração concluída." }, onProgress);
+      this.finish(operation, "complete", "Restauração concluída.", onProgress);
+      const summaries = this.list(serverId);
+      return {
+        backup: summaries.find((item) => item.id === selected.id) ?? summaryOf(selected, profile.name),
+        ...(safetyBackup ? { safetyBackup: summaries.find((item) => item.id === safetyBackup!.id) ?? summaryOf(safetyBackup, profile.name) } : {}),
+        removedOlderBackups: retention.removed,
+        ...(warning ? { warning } : {}),
+      };
+    } catch (error) {
+      let recoveryWarning: string | undefined;
+      if (currentMoved && !restoreInstalled && previousDirectory && !(await directoryExists(profile.saveDirectory))) {
+        try {
+          await rename(previousDirectory, profile.saveDirectory);
+          currentMoved = false;
+        } catch {
+          recoveryWarning = "O save anterior continua preservado na pasta temporária de recuperação.";
+        }
+      }
+      if (safetyBackup && !currentMoved) {
+        const retention = await this.prune(profile.id, [selected.id, safetyBackup.id]);
+        if (retention.warning) warning = retention.warning;
+      }
+      if (stageDirectory) await rm(stageDirectory, { recursive: true, force: true }).catch(() => undefined);
+      const message = [error instanceof Error ? error.message : String(error), warning, recoveryWarning].filter(Boolean).join(" ");
+      this.finish(operation, "failed", message, onProgress);
+      throw new Error(message);
+    }
+  }
+
+  private requireOfflineServer(serverId: string) {
     const server = this.repository.get(serverId);
     if (!server || !server.enabled) throw new Error("Servidor não encontrado ou desabilitado.");
     if (server.state !== "OFFLINE" || this.repository.getManagedProcess(serverId)) {
-      throw new Error("O backup só pode ser criado quando o servidor estiver confirmado OFFLINE.");
+      throw new Error("A operação só pode ser feita quando o servidor estiver confirmado OFFLINE.");
     }
+    return server;
+  }
+
+  private getAllowedRoots(): readonly string[] {
+    return typeof this.allowedRoots === "function" ? this.allowedRoots() : this.allowedRoots;
+  }
+
+  private async createArchiveRecord(
+    serverId: string,
+    profileId: string,
+    actorId: string,
+    operation: BackupProgress,
+    options: ArchiveOptions,
+  ): Promise<CreatedServerBackup> {
+    const server = this.requireOfflineServer(serverId);
     const profile = server.profiles.find((item) => item.id === profileId);
     if (!profile) throw new Error("O mundo selecionado não pertence a este servidor.");
-    if (!profile.saveDirectory) {
-      throw new Error(`O mundo “${profile.name}” não tem um diretório de save configurado.`);
-    }
-    const roots = typeof this.allowedRoots === "function" ? this.allowedRoots() : this.allowedRoots;
-    const sourceDirectory = await resolveAuthorizedPath(profile.saveDirectory, roots, "directory");
-    const fileCount = await assertSafeSaveTree(sourceDirectory);
-    if (fileCount === 0) throw new Error(`O diretório de save de “${profile.name}” está vazio; nada foi arquivado.`);
+    if (!profile.saveDirectory) throw new Error(`O mundo “${profile.name}” não tem um diretório de save configurado.`);
+    const sourceDirectory = await resolveAuthorizedPath(profile.saveDirectory, this.getAllowedRoots(), "directory");
+    const tree = await inspectSaveTree(sourceDirectory, (files, bytes) =>
+      this.update(operation, { stage: options.progressRange?.stage ?? "preparing", percent: 1, filesCompleted: files, bytesCompleted: bytes, message: "Conferindo os arquivos do save…" }, options.onProgress),
+    );
+    if (tree.files === 0) throw new Error(`O diretório de save de “${profile.name}” está vazio; nada foi arquivado.`);
 
-    const previous = this.repository.listBackups(profile.id)[0];
+    const previous = this.repository.listBackups(profileId).find((item) => item.kind !== "restore-safety");
     const now = this.now();
-    if (previous) {
+    if (options.checkCooldown && previous) {
       const remaining = MINIMUM_INTERVAL_MS - (now.getTime() - Date.parse(previous.createdAt));
       if (remaining > 0) {
         const hours = Math.ceil(remaining / (60 * 60 * 1000));
@@ -69,7 +301,7 @@ export class BackupService {
     const backupId = randomUUID();
     const folder = path.join(this.dataDirectory, "backups", "servers", server.id, profile.id);
     const resolvedFolder = path.resolve(folder);
-    if (!isWithin(this.dataDirectory, resolvedFolder)) throw new Error("O destino do backup saiu da pasta de dados do NexHost.");
+    if (!isWithin(path.join(this.dataDirectory, "backups"), resolvedFolder)) throw new Error("O destino do backup saiu da pasta de dados do NexHost.");
     await mkdir(resolvedFolder, { recursive: true });
     const stamp = now.toISOString().replace(/[:.]/g, "-");
     const label = profile.name
@@ -79,14 +311,19 @@ export class BackupService {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 36) || "mundo";
-    const filename = `${stamp}-${label}-${backupId.slice(0, 8)}.zip`;
-    const archivePath = path.join(resolvedFolder, filename);
+    const kindLabel = options.kind === "restore-safety" ? "seguranca-antes-restauracao-" : "";
+    const archivePath = path.join(resolvedFolder, `${stamp}-${kindLabel}${label}-${backupId.slice(0, 8)}.zip`);
     const temporaryPath = path.join(resolvedFolder, `.pending-${backupId}.zip`);
     let committedPath: string | undefined;
     let persisted = false;
     let auditWarning: string | undefined;
     try {
-      await this.createArchive(sourceDirectory, temporaryPath);
+      const progressRange = options.progressRange ?? { start: 5, end: 85, stage: "compressing" as const, message: "Compactando save" };
+      this.update(operation, { stage: progressRange.stage, percent: progressRange.start, totalFiles: tree.files, totalBytes: tree.bytes, filesCompleted: 0, bytesCompleted: 0, message: progressRange.message }, options.onProgress);
+      await this.createArchive(sourceDirectory, temporaryPath, (value) =>
+        this.update(operation, mapArchiveProgress(value, progressRange.start, progressRange.end, progressRange.stage, progressRange.message), options.onProgress),
+      );
+      this.update(operation, { stage: "validating", percent: options.progressRange ? 89 : 90, message: "Validando o arquivo criado…" }, options.onProgress);
       const details = await inspectZip(temporaryPath);
       await rename(temporaryPath, archivePath);
       committedPath = archivePath;
@@ -98,6 +335,7 @@ export class BackupService {
         createdAt: now.toISOString(),
         sizeBytes: details.sizeBytes,
         sha256: details.sha256,
+        kind: options.kind,
       };
       this.repository.addBackup(backup);
       persisted = true;
@@ -105,12 +343,13 @@ export class BackupService {
         this.repository.audit("server.backup.created", serverId, actorId, {
           profileId,
           backupId,
+          kind: options.kind,
           sizeBytes: details.sizeBytes,
         });
       } catch {
         auditWarning = "O backup foi salvo, mas não foi possível registrar o evento de auditoria.";
       }
-      const retention = await this.prune(profile.id);
+      const retention = options.prune ? await this.prune(profile.id, options.protectedBackupIds ?? [backupId]) : { removed: 0 };
       return {
         backup,
         removedOlderBackups: retention.removed,
@@ -125,9 +364,55 @@ export class BackupService {
     }
   }
 
-  private async prune(profileId: string): Promise<{ removed: number; warning?: string }> {
+  private begin(
+    serverId: string,
+    profileId: string,
+    action: BackupProgress["action"],
+    onProgress?: (progress: BackupProgress) => void,
+  ): BackupProgress {
+    if (this.progress.get(serverId)?.state === "running") throw new Error("Já existe uma operação de backup ou restauração em andamento.");
+    const server = this.repository.get(serverId);
+    const profile = server?.profiles.find((item) => item.id === profileId);
+    if (!profile) throw new Error("O mundo selecionado não pertence a este servidor.");
+    const now = this.now().toISOString();
+    const progress: BackupProgress = {
+      operationId: randomUUID(), serverId, profileId, profileName: profile.name, action,
+      state: "running", stage: "preparing", percent: 0, filesCompleted: 0, totalFiles: 0,
+      bytesCompleted: 0, totalBytes: 0, startedAt: now, updatedAt: now,
+    };
+    this.progress.set(serverId, progress);
+    this.notify(progress, onProgress);
+    return progress;
+  }
+
+  private update(
+    operation: BackupProgress,
+    update: Partial<Pick<BackupProgress, "state" | "stage" | "percent" | "filesCompleted" | "totalFiles" | "bytesCompleted" | "totalBytes" | "message">>,
+    onProgress?: (progress: BackupProgress) => void,
+  ): void {
+    const progress = { ...operation, ...update, updatedAt: this.now().toISOString() };
+    this.progress.set(operation.serverId, progress);
+    Object.assign(operation, progress);
+    this.notify(progress, onProgress);
+  }
+
+  private finish(operation: BackupProgress, state: "complete" | "failed", message: string, onProgress?: (progress: BackupProgress) => void): void {
+    this.update(operation, { state, percent: state === "complete" ? 100 : operation.percent, message }, onProgress);
+  }
+
+  private notify(progress: BackupProgress, onProgress?: (progress: BackupProgress) => void): void {
+    onProgress?.(progress);
+    for (const listener of this.progressListeners) listener(progress);
+  }
+
+  private async prune(profileId: string, protectedIds: readonly string[] = []): Promise<{ removed: number; warning?: string }> {
     const backups = this.repository.listBackups(profileId);
-    const expired = backups.slice(MAX_BACKUPS_PER_PROFILE);
+    const keep = new Set(protectedIds.slice(0, MAX_BACKUPS_PER_PROFILE));
+    for (const backup of backups) {
+      if (keep.size >= MAX_BACKUPS_PER_PROFILE) break;
+      keep.add(backup.id);
+    }
+    const expired = backups.filter((backup) => !keep.has(backup.id));
     let removed = 0;
     for (const backup of expired) {
       try {
@@ -137,63 +422,101 @@ export class BackupService {
       } catch (error) {
         return {
           removed,
-          warning: `O novo backup foi criado, mas não foi possível remover uma cópia antiga: ${error instanceof Error ? error.message : String(error)}`,
+          warning: `A cópia nova foi criada, mas uma cópia antiga não pôde ser removida: ${error instanceof Error ? error.message : String(error)}`,
         };
       }
     }
     return { removed };
   }
+
+  private async resolveBackupArchive(backup: ServerBackupRecord): Promise<string> {
+    const expectedFolder = path.resolve(this.dataDirectory, "backups", "servers", backup.serverId, backup.profileId);
+    const resolved = await import("node:fs/promises").then(({ realpath }) => realpath(backup.archivePath));
+    if (!isWithin(expectedFolder, resolved)) throw new Error("O arquivo de backup está fora da pasta esperada.");
+    const info = await lstat(resolved);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error("O arquivo selecionado não é uma cópia regular.");
+    return resolved;
+  }
 }
 
-async function createPowerShellZip(sourceDirectory: string, archivePath: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(
-      "powershell.exe",
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ZIP_SCRIPT],
-      {
-        shell: false,
-        windowsHide: true,
-        stdio: ["ignore", "ignore", "pipe"],
-        env: {
-          ...Object.fromEntries(
-            Object.entries(process.env).filter(([name]) =>
-              ["PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].includes(
-                name.toUpperCase(),
-              ),
-            ),
-          ),
-          NEXHOST_SAVE_SOURCE: sourceDirectory,
-          NEXHOST_ARCHIVE_PATH: archivePath,
-        },
-      },
-    );
-    let stderr = "";
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (chunk: string) => {
-      stderr = `${stderr}${chunk}`.slice(-4000);
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`PowerShell não criou o ZIP (código ${String(code)}): ${stderr.trim() || "falha sem detalhes"}`));
-    });
-  });
+async function resolveSaveTarget(saveDirectory: string, allowedRoots: readonly string[]) {
+  const requested = path.resolve(saveDirectory);
+  const parentDirectory = await resolveAuthorizedPath(path.dirname(requested), allowedRoots, "directory");
+  const name = path.basename(requested);
+  if (!name || name === "." || name === "..") throw new Error("Diretório de save inválido.");
+  const target = path.join(parentDirectory, name);
+  try {
+    const info = await lstat(target);
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("O destino do save não é uma pasta local regular.");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return { parentDirectory, saveDirectory: target };
 }
 
-async function assertSafeSaveTree(directory: string): Promise<number> {
+async function directoryExists(directory: string): Promise<boolean> {
+  try {
+    const info = await lstat(directory);
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("O save atual não é uma pasta local regular.");
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function inspectSaveTree(directory: string, onProgress?: (files: number, bytes: number) => void): Promise<{ files: number; bytes: number }> {
   let files = 0;
+  let bytes = 0;
   async function visit(current: string): Promise<void> {
     for (const entry of await readdir(current, { withFileTypes: true })) {
       const target = path.resolve(current, entry.name);
       if (!isWithin(directory, target)) throw new Error("O save contém um caminho que sai do diretório selecionado.");
       if (entry.isSymbolicLink()) throw new Error("O save contém link simbólico; backup bloqueado por segurança.");
       if (entry.isDirectory()) await visit(target);
-      else if (entry.isFile()) files += 1;
-      else throw new Error("O save contém um tipo de arquivo não suportado para backup.");
+      else if (entry.isFile()) {
+        const info = await stat(target);
+        files += 1;
+        bytes += info.size;
+        if (files % 512 === 0) onProgress?.(files, bytes);
+      } else throw new Error("O save contém um tipo de arquivo não suportado para backup.");
     }
   }
   await visit(directory);
-  return files;
+  onProgress?.(files, bytes);
+  return { files, bytes };
+}
+
+function mapArchiveProgress(
+  value: ArchiveProgress,
+  start: number,
+  end: number,
+  stage: BackupOperationStage,
+  message: string,
+): Pick<BackupProgress, "stage" | "percent" | "filesCompleted" | "totalFiles" | "bytesCompleted" | "totalBytes" | "message"> {
+  const ratio = value.totalBytes > 0 ? value.bytesCompleted / value.totalBytes : value.totalFiles > 0 ? value.filesCompleted / value.totalFiles : 1;
+  return {
+    stage,
+    percent: Math.min(end, Math.max(start, Math.floor(start + Math.max(0, Math.min(1, ratio)) * (end - start)))),
+    filesCompleted: value.filesCompleted,
+    totalFiles: value.totalFiles,
+    bytesCompleted: value.bytesCompleted,
+    totalBytes: value.totalBytes,
+    message,
+  };
+}
+
+function summaryOf(record: ServerBackupRecord, profileName: string): ServerBackupSummary {
+  return {
+    id: record.id,
+    serverId: record.serverId,
+    profileId: record.profileId,
+    profileName,
+    createdAt: record.createdAt,
+    sizeBytes: record.sizeBytes,
+    sha256: record.sha256,
+    kind: record.kind ?? "manual",
+  };
 }
 
 function isWithin(parent: string, candidate: string): boolean {

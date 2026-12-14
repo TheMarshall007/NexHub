@@ -37,6 +37,20 @@ export const commands = [
       option.setName("mundo").setDescription("Mundo/save para copiar.").setRequired(false).setAutocomplete(true),
     ),
   new SlashCommandBuilder()
+    .setName("backups")
+    .setDescription("Lista os backups disponíveis de um servidor.")
+    .addStringOption(serverOption)
+    .addStringOption((option) =>
+      option.setName("mundo").setDescription("Filtra pelo mundo/save.").setRequired(false).setAutocomplete(true),
+    ),
+  new SlashCommandBuilder()
+    .setName("restore")
+    .setDescription("Restaura um backup de um mundo offline.")
+    .addStringOption(serverOption)
+    .addStringOption((option) =>
+      option.setName("mundo").setDescription("Filtra os backups pelo mundo/save.").setRequired(false).setAutocomplete(true),
+    ),
+  new SlashCommandBuilder()
     .setName("stop")
     .setDescription("Solicita encerramento seguro.")
     .addStringOption(serverOption),

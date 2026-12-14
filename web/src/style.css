@@ -681,6 +681,61 @@ textarea:focus-visible {
 .server-card-footer .icon-button + .icon-button {
   margin-left: 0;
 }
+.backup-tools {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 9px;
+}
+.backup-tools > span,
+.backup-history small,
+.backup-progress small {
+  color: var(--subtle);
+  font-size: 9px;
+}
+.backup-tools .button,
+.backup-row .button {
+  min-height: 27px;
+  padding: 0 8px;
+  font-size: 9px;
+}
+.backup-progress,
+.backup-history {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-soft);
+}
+.backup-progress > div,
+.backup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.backup-progress > div {
+  color: var(--muted);
+  font-size: 9px;
+}
+.backup-progress progress {
+  width: 100%;
+  height: 6px;
+  margin: 6px 0 2px;
+  accent-color: var(--blue);
+}
+.backup-history > strong {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 9px;
+}
+.backup-row {
+  padding: 5px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.backup-row > span {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 9px;
+}
 .card-hint {
   display: flex;
   align-items: flex-start;
