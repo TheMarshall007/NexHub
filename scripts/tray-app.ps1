@@ -37,8 +37,19 @@ $script:Form.Opacity = 0
 $script:Form.Size = New-Object System.Drawing.Size(1, 1)
 $script:Form.Text = 'NexHost tray host'
 
+$script:TrayIconPath = Join-Path $script:ProjectRoot 'desktop\assets\nexhost.ico'
+$script:TrayIcon = [System.Drawing.SystemIcons]::Application
+$script:OwnsTrayIcon = $false
+if (Test-Path -LiteralPath $script:TrayIconPath -PathType Leaf) {
+    try {
+        $script:TrayIcon = [System.Drawing.Icon]::new($script:TrayIconPath)
+        $script:OwnsTrayIcon = $true
+    } catch {
+        $script:TrayIcon = [System.Drawing.SystemIcons]::Application
+    }
+}
 $script:Icon = New-Object System.Windows.Forms.NotifyIcon
-$script:Icon.Icon = [System.Drawing.SystemIcons]::Application
+$script:Icon.Icon = $script:TrayIcon
 $script:Icon.Text = 'NexHost: verificando estado'
 $script:Icon.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
@@ -261,6 +272,7 @@ $script:Form.Add_FormClosed({
     $timer.Stop()
     $script:Icon.Visible = $false
     $script:Icon.Dispose()
+    if ($script:OwnsTrayIcon) { $script:TrayIcon.Dispose() }
     $menu.Dispose()
     $timer.Dispose()
     $mutex.ReleaseMutex()
