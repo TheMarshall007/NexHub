@@ -68,6 +68,18 @@ afterEach(async () => {
 });
 
 describe("save backups", () => {
+  it("exposes a snapshot of each active operation to concurrent callers", async () => {
+    const { service } = await fixture();
+    let activeSnapshot: ReturnType<BackupService["getProgress"]>;
+    const unsubscribe = service.subscribe((item) => {
+      if (item.state === "running") activeSnapshot = service.getProgress(item.serverId);
+    });
+    await service.create("world-test", "world-main", "manager");
+    unsubscribe();
+    expect(activeSnapshot).toMatchObject({ action: "backup", profileId: "world-main", state: "running" });
+    expect(service.getProgress("world-test")).toBeUndefined();
+  });
+
   it("requires confirmed OFFLINE state and a save profile", async () => {
     const { repository, service } = await fixture();
     repository.setState("world-test", "RUNNING");
@@ -91,6 +103,46 @@ describe("save backups", () => {
     expect(repository.listBackups("world-main").map((backup) => backup.id)).toEqual([third.backup.id, second.backup.id]);
     await expect(readFile(first.backup.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(third.backup.archivePath)).toHaveLength(32);
+  });
+
+  it("uses per-world retention settings and applies reductions on the next backup", async () => {
+    const { repository, service, setTime } = await fixture();
+    expect(service.listProfileStates("world-test")[0]).toMatchObject({ maxBackups: 2, intervalHours: 6 });
+    service.setPolicy("world-main", { maxBackups: 3, intervalHours: 0 });
+    await service.create("world-test", "world-main", "manager");
+    setTime(new Date("2026-12-13T12:01:00.000Z"));
+    await service.create("world-test", "world-main", "manager");
+    setTime(new Date("2026-12-13T12:02:00.000Z"));
+    await service.create("world-test", "world-main", "manager");
+    expect(repository.listBackups("world-main")).toHaveLength(3);
+
+    service.setPolicy("world-main", { maxBackups: 2, intervalHours: 0 });
+    expect(repository.listBackups("world-main")).toHaveLength(3);
+    setTime(new Date("2026-12-13T12:03:00.000Z"));
+    const next = await service.create("world-test", "world-main", "manager");
+    expect(next.removedOlderBackups).toBe(2);
+    expect(repository.listBackups("world-main")).toHaveLength(2);
+  });
+
+  it("keeps a one-time cooldown release after a failed backup and consumes it on success", async () => {
+    const { repository, service, saves } = await fixture();
+    await service.create("world-test", "world-main", "manager");
+    service.grantCooldownBypass("world-main");
+    const broken = new BackupService(repository, {
+      dataDirectory: path.join(path.dirname(saves), "failed-data"),
+      allowedRoots: [path.dirname(saves)],
+      createArchive: async () => { throw new Error("archive failed"); },
+    });
+    await expect(broken.create("world-test", "world-main", "manager")).rejects.toThrow("archive failed");
+    expect(service.listProfileStates("world-test")[0].cooldownBypassAvailable).toBe(true);
+    await service.create("world-test", "world-main", "manager");
+    expect(service.listProfileStates("world-test")[0].cooldownBypassAvailable).toBe(false);
+  });
+
+  it("rejects policy values outside the supported range", async () => {
+    const { service } = await fixture();
+    expect(() => service.setPolicy("world-main", { maxBackups: 1, intervalHours: 6 })).toThrow("entre 2 e 50");
+    expect(() => service.setPolicy("world-main", { maxBackups: 2, intervalHours: 169 })).toThrow("entre 0 e 168");
   });
 
   it("does not register a backup if archive creation fails", async () => {

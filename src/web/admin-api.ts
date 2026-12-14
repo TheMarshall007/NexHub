@@ -295,6 +295,11 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
   app.get("/api/backups", { preHandler: adminPreHandler }, async () => ({
     backups: options.repository.list().flatMap((server) => options.backupService.list(server.id)),
     progress: options.backupService.listProgress(),
+    policies: options.repository.list().flatMap((server) => options.backupService.listProfileStates(server.id)),
+  }));
+
+  app.get("/api/operations/progress", { preHandler: adminPreHandler }, async () => ({
+    progress: options.backupService.listProgress(),
   }));
 
   app.get("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
@@ -304,7 +309,29 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     return {
       backups: options.backupService.list(id),
       progress: options.backupService.listProgress().filter((item) => item.serverId === id),
+      policies: options.backupService.listProfileStates(id),
     };
+  });
+
+  app.put("/api/servers/:id/backups/policies/:profileId", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, profileId } = request.params as { id: string; profileId: string };
+    const body = z.object({ maxBackups: z.number().int().min(2).max(50), intervalHours: z.number().int().min(0).max(168) }).safeParse(request.body);
+    if (!serverId.test(id) || !/^[a-z0-9][a-z0-9_-]{1,79}$/.test(profileId)) return invalid(reply, "Identificador inválido.");
+    const server = options.repository.get(id);
+    if (!server) return invalid(reply, "Servidor não encontrado.", 404);
+    if (!server.profiles.some((profile) => profile.id === profileId)) return invalid(reply, "Mundo não encontrado neste servidor.", 404);
+    if (!body.success) return invalid(reply, "Política de backup inválida.");
+    try { return { policy: options.backupService.setPolicy(profileId, body.data) }; }
+    catch (error) { return invalid(reply, error instanceof Error ? error.message : "Não foi possível salvar a política.", 400); }
+  });
+
+  app.post("/api/servers/:id/backups/policies/:profileId/reset-cooldown", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, profileId } = request.params as { id: string; profileId: string };
+    if (!serverId.test(id) || !/^[a-z0-9][a-z0-9_-]{1,79}$/.test(profileId)) return invalid(reply, "Identificador inválido.");
+    const server = options.repository.get(id);
+    if (!server) return invalid(reply, "Servidor não encontrado.", 404);
+    if (!server.profiles.some((profile) => profile.id === profileId)) return invalid(reply, "Mundo não encontrado neste servidor.", 404);
+    return { policy: options.backupService.grantCooldownBypass(profileId) };
   });
 
   app.post("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
@@ -350,6 +377,13 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
         else await options.processManager.restart(server, "local-web");
         return { server: serverView(options.repository.get(id)!, options) };
       } catch (error) {
+        const activeOperation = action === "start" ? options.backupService.getProgress(id) : undefined;
+        if (activeOperation) {
+          return reply.code(409).send({
+            error: error instanceof Error ? error.message : "Início bloqueado por uma operação em andamento.",
+            operationProgress: activeOperation,
+          });
+        }
         return invalid(reply, error instanceof Error ? error.message : "Server operation failed.", 409);
       }
     });

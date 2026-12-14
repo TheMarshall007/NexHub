@@ -14,7 +14,7 @@ import {
 } from "discord.js";
 import type { ServerRepository } from "../db/server-repository.js";
 import type { ProcessManager } from "../services/process-manager.js";
-import type { BackupProgress, BackupService } from "../services/backup-service.js";
+import type { BackupService } from "../services/backup-service.js";
 import type { ServerRecord } from "../domain/server.js";
 import { config } from "../config.js";
 import { logger } from "../logging/logger.js";
@@ -22,6 +22,7 @@ import { getHostSnapshot } from "../host/resources.js";
 import { IdleShutdownService } from "../services/idle-shutdown.js";
 import { DiscordStartNotificationService } from "../services/discord-start-notifications.js";
 import { profileForServer } from "../services/server-profiles.js";
+import { followActiveProgress, formatBackupProgress } from "../services/operation-progress.js";
 import { createServerDashboardEmbed } from "./server-dashboard.js";
 
 let lastPanelFingerprint: string | undefined;
@@ -94,11 +95,6 @@ function formatBackupResult(name: string, result: Awaited<ReturnType<BackupServi
     .join("\n");
 }
 
-function formatBackupProgress(progress: BackupProgress): string {
-  const action = progress.action === "backup" ? "Backup" : "RestauraÃ§Ã£o";
-  return `**${action} · ${progress.profileName}**\n${progress.message ?? "Processando"}\n${progress.percent}%${progress.totalFiles ? ` · ${progress.filesCompleted.toLocaleString("pt-BR")}/${progress.totalFiles.toLocaleString("pt-BR")} arquivos` : ""}`;
-}
-
 function formatBackupList(serverName: string, backups: ReturnType<BackupService["list"]>): string {
   if (!backups.length) return `Nenhum backup encontrado para **${serverName}**.`;
   const lines = backups.slice(0, 18).map((backup) => {
@@ -117,6 +113,7 @@ function formatRestoreResult(result: Awaited<ReturnType<BackupService["restore"]
 async function startFromDiscord(
   repository: ServerRepository,
   processManager: ProcessManager,
+  backupService: BackupService,
   notifications: DiscordStartNotificationService,
   server: ServerRecord,
   profileId: string | undefined,
@@ -129,6 +126,13 @@ async function startFromDiscord(
   try {
     await processManager.start(server, requesterId, profile.id);
   } catch (error) {
+    const activeProgress = backupService.getProgress(server.id);
+    if (activeProgress) {
+      const reason = "⛔ Início bloqueado porque há um backup ou restauração ativo.";
+      await notifications.failRequest(requestId, `${reason} ${formatBackupProgress(activeProgress)}`);
+      await followActiveProgress(backupService, server.id, editOriginal, reason, activeProgress);
+      return;
+    }
     await notifications.failRequest(
       requestId,
       error instanceof Error ? error.message : "Falha ao iniciar o servidor.",
@@ -323,7 +327,9 @@ export function createBot(
           await progressUpdates;
           await interaction.editReply(formatBackupResult(profile.name, result));
         } catch (error) {
-          await interaction.editReply(error instanceof Error ? error.message : "Não foi possível criar o backup.");
+          const reason = "⏳ Já existe um backup ou restauração em andamento para este servidor.";
+          if (!(await followActiveProgress(backupService, server.id, (content) => interaction.editReply({ content, allowedMentions: { parse: [] } }), reason)))
+            await interaction.editReply(error instanceof Error ? error.message : "Não foi possível concluir a solicitação.");
         }
         return;
       }
@@ -392,7 +398,7 @@ export function createBot(
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
-          await startFromDiscord(repository, processManager, startNotifications, server, profileId, interaction.user.id, async (content) => {
+          await startFromDiscord(repository, processManager, backupService, startNotifications, server, profileId, interaction.user.id, async (content) => {
             await interaction.editReply({ content, allowedMentions: { parse: [] } });
           });
         } catch (error) {
@@ -458,7 +464,7 @@ export function createBot(
       try {
         const profile = server.profiles.find((item) => item.id === profileId)!;
         if (action === "start") {
-          await startFromDiscord(repository, processManager, startNotifications, server, profile.id, interaction.user.id, async (content) => {
+          await startFromDiscord(repository, processManager, backupService, startNotifications, server, profile.id, interaction.user.id, async (content) => {
             await interaction.editReply({ content, allowedMentions: { parse: [] } });
           });
         } else {
@@ -475,7 +481,9 @@ export function createBot(
           await interaction.editReply(formatBackupResult(profile.name, result));
         }
       } catch (error) {
-        await interaction.editReply(error instanceof Error ? error.message : "Não foi possível concluir a solicitação.");
+        const reason = "⏳ Já existe um backup ou restauração em andamento para este servidor.";
+        if (!(await followActiveProgress(backupService, server.id, (content) => interaction.editReply({ content, allowedMentions: { parse: [] } }), reason)))
+          await interaction.editReply(error instanceof Error ? error.message : "Não foi possível concluir a solicitação.");
       }
       return;
     }
@@ -507,7 +515,9 @@ export function createBot(
         await progressUpdates;
         await interaction.editReply(formatRestoreResult(result));
       } catch (error) {
-        await interaction.editReply(error instanceof Error ? error.message : "Falha ao restaurar o backup.");
+        const reason = "⏳ Já existe um backup ou restauração em andamento para este servidor.";
+        if (!(await followActiveProgress(backupService, server.id, (content) => interaction.editReply({ content, allowedMentions: { parse: [] } }), reason)))
+          await interaction.editReply(error instanceof Error ? error.message : "Falha ao restaurar o backup.");
       }
       return;
     }
@@ -631,7 +641,7 @@ export function createBot(
       }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
-        await startFromDiscord(repository, processManager, startNotifications, server, undefined, interaction.user.id, async (content) => {
+        await startFromDiscord(repository, processManager, backupService, startNotifications, server, undefined, interaction.user.id, async (content) => {
           await interaction.editReply({ content, allowedMentions: { parse: [] } });
         });
       } catch (error) {

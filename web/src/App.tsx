@@ -39,7 +39,8 @@ import {
 } from "lucide-react";
 import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
 import { parseEnshroudedConfig } from "../../src/adapters/enshrouded-config.js";
-import { api, authStatus, login, logout, type BackupProgress, type BackupSummary, type Overview, type ServerItem } from "./api";
+import { formatDuration, getProgressTiming } from "../../src/domain/progress-timing.js";
+import { api, authStatus, login, logout, ApiError, type BackupProfileState, type BackupProgress, type BackupSummary, type Overview, type ServerItem } from "./api";
 import { groupBackupsByProfile } from "./backup-groups";
 
 type Page = "overview" | "servers" | "settings" | "discord" | "logs";
@@ -174,6 +175,25 @@ function MetricCard({
   );
 }
 
+function BackupProgressStatus({ progress }: { progress: BackupProgress }) {
+  const timing = getProgressTiming(progress);
+  const action = progress.action === "backup" ? "backup" : "restauração";
+  const files = progress.totalFiles > 0
+    ? ` · ${progress.filesCompleted.toLocaleString("pt-BR")}/${progress.totalFiles.toLocaleString("pt-BR")} arquivos`
+    : "";
+  const eta = timing.estimatedRemainingSeconds === undefined
+    ? ""
+    : ` · estimativa de ${formatDuration(timing.estimatedRemainingSeconds)} restantes`;
+  return (
+    <div className="backup-progress-blocker" role="status" aria-live="polite">
+      <strong>Início bloqueado enquanto o {action} de {progress.profileName} está em andamento.</strong>
+      <progress max={100} value={progress.percent} aria-label={`Progresso do ${action}`} />
+      <small>{progress.message ?? progress.stage} · {progress.percent}%{files} · decorrido {formatDuration(timing.elapsedSeconds)}{eta}</small>
+      <small>Esta tentativa não foi enfileirada. Tente iniciar novamente após a conclusão.</small>
+    </div>
+  );
+}
+
 function ServerCard({
   server,
   onAction,
@@ -200,7 +220,8 @@ function ServerCard({
     server.enabled &&
     ["OFFLINE", "ERROR", "UNKNOWN"].includes(server.state) &&
     !server.maintenance.enabled &&
-    server.startBlockers.length === 0;
+    server.startBlockers.length === 0 &&
+    !progress;
   const canStop = server.managed && server.supportsShutdown && ["RUNNING", "ONLINE"].includes(server.state);
   return (
     <article className="server-card">
@@ -295,6 +316,7 @@ function ServerCard({
         </Button>
         {progress && <span role="status">Operação em andamento · {progress.percent}%</span>}
       </div>
+      {progress && <BackupProgressStatus progress={progress} />}
       {server.startBlockers.length > 0 && (
         <div className="card-hint start-blockers" role="status">
           <CircleHelp size={14} />
@@ -328,6 +350,9 @@ function BackupManagerModal({
   onClose,
   onCreate,
   onRestore,
+  policies,
+  onSavePolicy,
+  onResetCooldown,
 }: {
   server: ServerItem;
   backups: BackupSummary[];
@@ -338,6 +363,9 @@ function BackupManagerModal({
   onClose: () => void;
   onCreate: (profileId: string) => void;
   onRestore: (backup: BackupSummary) => void;
+  policies: BackupProfileState[];
+  onSavePolicy: (profileId: string, policy: { maxBackups: number; intervalHours: number }) => void;
+  onResetCooldown: (profileId: string) => void;
 }) {
   const offline = server.state === "OFFLINE" && !server.managed;
   const backupGroups = groupBackupsByProfile(server.profiles, backups);
@@ -372,6 +400,9 @@ function BackupManagerModal({
           <div className="backup-profile-list">
             {backupGroups.map(({ profile, backups: profileBackups }) => {
               const profileProgress = progress?.profileId === profile.id ? progress : undefined;
+              const policy = policies.find((item) => item.profileId === profile.id) ?? {
+                profileId: profile.id, maxBackups: 2, intervalHours: 6, cooldownRemainingMs: 0, cooldownBypassAvailable: false,
+              };
               return (
                 <section className="backup-profile-group" key={profile.id}>
                   <div className="backup-profile-head">
@@ -387,6 +418,7 @@ function BackupManagerModal({
                     </Button>
                   </div>
                   {!profile.saveDirectory && <p className="backup-empty">Este mundo não tem diretório de save configurado.</p>}
+                  <BackupPolicyControls policy={policy} disabled={busy || Boolean(progress)} onSave={(value) => onSavePolicy(profile.id, value)} onReset={() => onResetCooldown(profile.id)} />
                   {profileProgress && (
                     <div className="backup-progress" role="status" aria-live="polite">
                       <div>
@@ -426,6 +458,27 @@ function BackupManagerModal({
         <p className="backup-restore-note">Antes de substituir o mundo, o NexHost guarda uma cópia de segurança do save atual.</p>
         <Button className="backup-manager-close" onClick={onClose}>Fechar</Button>
       </section>
+    </div>
+  );
+}
+
+function BackupPolicyControls({ policy, disabled, onSave, onReset }: {
+  policy: BackupProfileState;
+  disabled: boolean;
+  onSave: (value: { maxBackups: number; intervalHours: number }) => void;
+  onReset: () => void;
+}) {
+  const [maxBackups, setMaxBackups] = useState(policy.maxBackups);
+  const [intervalHours, setIntervalHours] = useState(policy.intervalHours);
+  useEffect(() => { setMaxBackups(policy.maxBackups); setIntervalHours(policy.intervalHours); }, [policy.maxBackups, policy.intervalHours]);
+  const remainingHours = Math.ceil(policy.cooldownRemainingMs / 3_600_000);
+  return (
+    <div className="backup-policy-controls">
+      <label>Máximo de backups<input type="number" min={2} max={50} value={maxBackups} disabled={disabled} onChange={(event) => setMaxBackups(Number(event.target.value))} /></label>
+      <label>Intervalo (horas)<input type="number" min={0} max={168} value={intervalHours} disabled={disabled} onChange={(event) => setIntervalHours(Number(event.target.value))} /></label>
+      <Button disabled={disabled || (maxBackups === policy.maxBackups && intervalHours === policy.intervalHours)} onClick={() => onSave({ maxBackups, intervalHours })}>Salvar limite</Button>
+      <Button disabled={disabled || policy.cooldownBypassAvailable} onClick={onReset}>Liberar backup imediato</Button>
+      <small>{policy.cooldownBypassAvailable ? "Um backup imediato já está liberado e só será consumido quando uma cópia terminar." : policy.cooldownRemainingMs > 0 ? `Próximo backup em aproximadamente ${remainingHours} h. Intervalo 0 desativa a espera.` : "Backup liberado pelo intervalo atual."}</small>
     </div>
   );
 }
@@ -991,9 +1044,18 @@ function App() {
     if (!authenticated || formServer !== undefined) return;
     const timer = window.setInterval(() => {
       void refresh().catch((error) => showToast(error, true));
-    }, backupState.progress.length ? 1000 : 15_000);
+    }, 15_000);
     return () => window.clearInterval(timer);
-  }, [authenticated, backupState.progress.length, formServer, refresh]);
+  }, [authenticated, formServer, refresh]);
+  useEffect(() => {
+    if (!authenticated || formServer !== undefined) return;
+    const timer = window.setInterval(() => {
+      void api.operationProgress().then(({ progress }) => {
+        setBackupState((current) => ({ ...current, progress }));
+      }).catch(() => undefined);
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, formServer]);
 
   const showToast = (error: unknown, isError = false) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -1014,6 +1076,12 @@ function App() {
       await refresh();
       showToast(`Ação de ${actionName} solicitada.`);
     } catch (error) {
+      if (action === "start" && error instanceof ApiError && error.operationProgress) {
+        setBackupState((current) => ({
+          ...current,
+          progress: [...current.progress.filter((item) => item.serverId !== id), error.operationProgress!],
+        }));
+      }
       showToast(error, true);
     } finally {
       setBusyId(undefined);
@@ -1029,6 +1097,24 @@ function App() {
       showToast("Backup criado.");
     } catch (error) { showToast(error, true); }
     finally { window.clearInterval(poll); setBusyId(undefined); }
+  };
+  const saveBackupPolicy = async (server: ServerItem, profileId: string, policy: { maxBackups: number; intervalHours: number }) => {
+    setBusyId(server.id);
+    try {
+      await api.setBackupPolicy(server.id, profileId, policy);
+      setBackupState(await api.serverBackups(server.id));
+      showToast("Política de backup salva.");
+    } catch (error) { showToast(error, true); }
+    finally { setBusyId(undefined); }
+  };
+  const resetBackupCooldown = async (server: ServerItem, profileId: string) => {
+    setBusyId(server.id);
+    try {
+      await api.resetBackupCooldown(server.id, profileId);
+      setBackupState(await api.serverBackups(server.id));
+      showToast("Um backup imediato foi liberado para este mundo.");
+    } catch (error) { showToast(error, true); }
+    finally { setBusyId(undefined); }
   };
   const doRestore = async (server: ServerItem, backup: BackupSummary) => {
     if (!window.confirm(`Restaurar ${backup.profileName} para a cópia de ${new Date(backup.createdAt).toLocaleString("pt-BR")}? O save atual será guardado automaticamente como cópia de segurança.`)) return;
@@ -1695,12 +1781,15 @@ function App() {
             server={server}
             backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
             progress={backupState.progress.find((item) => item.serverId === server.id)}
+            policies={backupState.policies?.filter((policy) => server.profiles.some((profile) => profile.id === policy.profileId)) ?? []}
             busy={busyId === server.id}
             loading={backupLoading}
             error={backupError}
             onClose={() => setBackupServerId(undefined)}
             onCreate={(profileId) => void doBackup(server, profileId)}
             onRestore={(backup) => void doRestore(server, backup)}
+            onSavePolicy={(profileId, policy) => void saveBackupPolicy(server, profileId, policy)}
+            onResetCooldown={(profileId) => void resetBackupCooldown(server, profileId)}
           />
         ) : null;
       })()}
