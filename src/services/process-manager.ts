@@ -241,7 +241,25 @@ export class ProcessManager {
         : matches.length === 1
           ? matches
           : [];
-      const adoptable = matchingSaved ?? (!saved && activeSession && matchingSession.length === 1 ? matchingSession[0] : undefined);
+      let externalCandidate: (typeof matches)[number] | undefined;
+      if (
+        !saved &&
+        !activeSession &&
+        matches.length === 1 &&
+        (server.adapter === "project-zomboid" || server.adapter === "enshrouded")
+      ) {
+        const candidate = matches[0]!;
+        const profile = server.profiles.find((item) => item.id === candidate.profileId);
+        const adapter = this.adapters.get(server.adapter);
+        if (profile && adapter?.capabilitiesFor(serverForProfile(server, profile)).readinessProbe) {
+          const runtimeServer = serverForProfile(server, profile);
+          if ((await adapter.checkReadiness(runtimeServer)).ready) externalCandidate = candidate;
+        }
+      }
+      const adoptable =
+        matchingSaved ??
+        (!saved && activeSession && matchingSession.length === 1 ? matchingSession[0] : undefined) ??
+        externalCandidate;
       if (adoptable && ambiguousPids.has(adoptable.process.pid)) {
         this.reconciliationBlockers.set(
           server.id,
@@ -267,8 +285,13 @@ export class ProcessManager {
         }
         const startedAt = saved?.startedAt ?? new Date().toISOString();
         this.repository.setManagedProcess(server.id, adoptable.process.pid, hash, startedAt, profile.id);
-        const sessionId =
-          activeSession ?? this.repository.startSession(server.id, "reassociação após reinício do NexHost", profile.id);
+        const sessionId = activeSession ?? this.repository.startSession(
+          server.id,
+          externalCandidate
+            ? "ado\u00e7\u00e3o de processo iniciado manualmente"
+            : "reassocia\u00e7\u00e3o ap\u00f3s rein\u00edcio do NexHost",
+          profile.id,
+        );
         this.sessions.set(server.id, sessionId);
         this.processes.set(server.id, { pid: adoptable.process.pid, configHash: hash, profileId: profile.id });
         this.reconciliationBlockers.delete(server.id);
