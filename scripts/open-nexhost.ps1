@@ -12,16 +12,19 @@ $PidPath = Join-Path $DataDirectory 'serverdock.pid'
 $LogOrganizer = Join-Path $PSScriptRoot 'organize-logs.ps1'
 & $LogOrganizer -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory
 $Port = 3210
-$EnvPath = Join-Path $ProjectRoot '.env'
+if ($env:WEB_ADMIN_PORT -match '^\d+$') { $Port = [int]$env:WEB_ADMIN_PORT }
+$EnvPath = $env:DOTENV_CONFIG_PATH
+if (-not $EnvPath) { $EnvPath = Join-Path $ProjectRoot '.env' }
 
-if (Test-Path -LiteralPath $EnvPath -PathType Leaf) {
+if (-not $env:WEB_ADMIN_PORT -and (Test-Path -LiteralPath $EnvPath -PathType Leaf)) {
     $PortLine = Get-Content -LiteralPath $EnvPath | Where-Object { $_ -match '^\s*WEB_ADMIN_PORT\s*=' } | Select-Object -Last 1
     if ($PortLine -and $PortLine -match '^\s*WEB_ADMIN_PORT\s*=\s*"?([0-9]+)') {
         $Port = [int]$Matches[1]
     }
 }
 
-if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
+if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'runtime\node.exe') -PathType Leaf) -and
+    -not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
     throw 'Node.js was not found. Install Node.js 24 LTS and try again.'
 }
 

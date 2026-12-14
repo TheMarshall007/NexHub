@@ -2,6 +2,8 @@ import path from "node:path";
 import { serverConfigSchema, type ServerConfig } from "../domain/server.js";
 import { normalizeUserPath, resolveAuthorizedPath } from "../security/paths.js";
 import { ServerRepository } from "../db/server-repository.js";
+import { config } from "../config.js";
+import { isDevelopmentFixture } from "./development-fixtures.js";
 
 export class ServerService {
   constructor(
@@ -74,6 +76,9 @@ export class ServerService {
         : {}),
     };
     const candidate = serverConfigSchema.parse(normalized);
+    if (config.channel === "development" && !isDevelopmentFixture(candidate)) {
+      throw new Error("O canal development aceita somente os cadastros exatos dos servidores fixture incluídos.");
+    }
     const profiles = await Promise.all(
       candidate.profiles.map(async (profile) => {
         const executablePath = await this.validateExecutablePath(profile.executablePath);

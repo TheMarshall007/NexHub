@@ -71,7 +71,16 @@ export interface Overview {
   servers: ServerItem[];
   host: HostSnapshot;
   managedCount: number;
-  discord: { configured: boolean; connected: boolean; user: string | null };
+  discord: {
+    configured: boolean;
+    connected: boolean;
+    user: string | null;
+    commandRegistration?: {
+      state: "not_configured" | "pending" | "success" | "failed";
+      lastAttemptAt: string | null;
+      error: string | null;
+    };
+  };
 }
 
 export interface BackupSummary {
@@ -190,6 +199,8 @@ export const api = {
     request<{ allowedRoots: string[]; dataDirectory: string; webAddress: string; discord: Overview["discord"] }>(
       "/api/settings",
     ),
+  registerDiscordCommands: () =>
+    request<{ discord: Overview["discord"] }> ("/api/discord/register", { method: "POST", body: "{}" }),
   saveServer: (id: string | undefined, data: unknown) =>
     request<{ server: ServerItem }>(id ? `/api/servers/${encodeURIComponent(id)}` : "/api/servers", {
       method: id ? "PUT" : "POST",

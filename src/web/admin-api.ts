@@ -37,7 +37,17 @@ export interface AdminApiOptions {
   port?: number;
   adminToken?: string;
   sessionKey?: Buffer;
-  discordStatus?: () => { configured: boolean; connected: boolean; user: string | null };
+  discordStatus?: () => {
+    configured: boolean;
+    connected: boolean;
+    user: string | null;
+    commandRegistration?: {
+      state: "not_configured" | "pending" | "success" | "failed";
+      lastAttemptAt: string | null;
+      error: string | null;
+    };
+  };
+  registerDiscordCommands?: () => Promise<void>;
   staticDirectory?: string;
 }
 
@@ -240,7 +250,12 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
       servers: serverViews,
       host: { ...host, ...resources },
       managedCount: options.processManager.activeCount,
-      discord: options.discordStatus?.() ?? { configured: false, connected: false, user: null },
+      discord: options.discordStatus?.() ?? {
+        configured: false,
+        connected: false,
+        user: null,
+        commandRegistration: { state: "not_configured" as const, lastAttemptAt: null, error: null },
+      },
     };
   });
 
@@ -492,14 +507,42 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
   app.get(
     "/api/discord",
     { preHandler: adminPreHandler },
-    async () => options.discordStatus?.() ?? { configured: false, connected: false, user: null },
+    async () =>
+      options.discordStatus?.() ?? {
+        configured: false,
+        connected: false,
+        user: null,
+        commandRegistration: { state: "not_configured" as const, lastAttemptAt: null, error: null },
+      },
   );
+  app.post("/api/discord/register", { preHandler: adminPreHandler }, async (request, reply) => {
+    if (!options.registerDiscordCommands) return invalid(reply, "Registro de comandos Discord não está disponível.", 503);
+    try {
+      await options.registerDiscordCommands();
+      options.repository.audit("web.discord.commands.registered", null, "local-web");
+      return { discord: options.discordStatus?.() };
+    } catch {
+      const safeMessage = "O Discord recusou o registro. Confira as credenciais da aplicação, o servidor e as permissões do bot.";
+      options.repository.audit("web.discord.commands.registration_failed", null, "local-web", {
+        message: "Discord command registration failed",
+      });
+      return reply.code(502).send({
+        error: safeMessage,
+        discord: options.discordStatus?.(),
+      });
+    }
+  });
 
   app.get("/api/settings", { preHandler: adminPreHandler }, async () => ({
     allowedRoots: options.service.allowedRoots,
     dataDirectory: dataDir,
     webAddress: expectedOrigin,
-    discord: options.discordStatus?.() ?? { configured: false, connected: false, user: null },
+    discord: options.discordStatus?.() ?? {
+      configured: false,
+      connected: false,
+      user: null,
+      commandRegistration: { state: "not_configured" as const, lastAttemptAt: null, error: null },
+    },
   }));
 
   app.post("/api/settings/roots", { preHandler: adminPreHandler }, async (request, reply) => {

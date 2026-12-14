@@ -1118,6 +1118,7 @@ function App() {
     result: { players: string[] | null; supported: boolean };
   }>();
   const [rootInput, setRootInput] = useState("");
+  const [discordRegistering, setDiscordRegistering] = useState(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -1835,6 +1836,37 @@ function App() {
                   <ShieldCheck size={17} />
                   <span>O conteúdo do .env e o token do bot não são enviados ao navegador.</span>
                 </div>
+                <div className="row-actions">
+                  <Button
+                    variant="primary"
+                    disabled={!discord.configured || discordRegistering}
+                    onClick={() => {
+                      setDiscordRegistering(true);
+                      void api
+                        .registerDiscordCommands()
+                        .then(async () => {
+                          await refresh();
+                          showToast("Comandos do Discord registrados.");
+                        })
+                        .catch(async (error: unknown) => {
+                          await refresh().catch(() => undefined);
+                          showToast(error, true);
+                        })
+                        .finally(() => setDiscordRegistering(false));
+                    }}
+                  >
+                    <RefreshCw size={15} className={discordRegistering ? "spin" : ""} />
+                    {discordRegistering ? "Registrando comandos…" : "Atualizar comandos do Discord"}
+                  </Button>
+                  <span className="muted">
+                    Registro automático ao iniciar · estado: {discord.commandRegistration?.state ?? "desconhecido"}
+                  </span>
+                </div>
+                {discord.commandRegistration?.error && (
+                  <div className="inline-error" role="status">
+                    O NexHost continua funcionando. Falha no registro: {discord.commandRegistration.error}
+                  </div>
+                )}
               </section>
             </>
           )}

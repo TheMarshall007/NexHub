@@ -25,24 +25,75 @@ import { DiscordStartNotificationService } from "../services/discord-start-notif
 import { profileForServer } from "../services/server-profiles.js";
 import { followActiveProgress, formatBackupProgress } from "../services/operation-progress.js";
 import { createServerDashboardEmbed } from "./server-dashboard.js";
+import { hasDiscordAccess, type DiscordAccess } from "./permissions.js";
 
 let lastPanelFingerprint: string | undefined;
 
-function isAdmin(userId: string): boolean {
-  return config.adminUserIds.includes(userId);
+function access(interaction: { user: { id: string }; member: unknown }, required: DiscordAccess): boolean {
+  const member = interaction.member as {
+    roles?: { cache?: { keys(): IterableIterator<string> } } | string[];
+  };
+  const memberRoleIds = Array.isArray(member.roles) ? member.roles : [...(member.roles?.cache?.keys() ?? [])];
+  const policy = config.channel === "development"
+    ? {
+        adminUserIds: [],
+        adminRoleIds: config.adminRoleIds,
+        managerRoleIds: [],
+        viewerRoleIds: [],
+      }
+    : config;
+  return hasDiscordAccess(
+    interaction.user.id,
+    memberRoleIds,
+    required,
+    policy,
+  );
 }
 
-function hasRole(interaction: { member: unknown }, allowed: readonly string[]): boolean {
-  const member = interaction.member as { roles?: { cache?: Map<string, unknown> | { has(id: string): boolean } } };
-  return allowed.some((roleId) => member.roles?.cache?.has(roleId) ?? false);
+function isAdmin(interaction: { user: { id: string }; member: unknown }): boolean {
+  return access(interaction, "admin");
+}
+
+function canRead(interaction: { user: { id: string }; member: unknown }): boolean {
+  return access(interaction, "read");
 }
 
 function canStart(interaction: { user: { id: string }; member: unknown }): boolean {
-  return isAdmin(interaction.user.id) || hasRole(interaction, [...config.playerRoleIds, ...config.managerRoleIds]);
+  return access(interaction, "manage");
 }
 
 function canManage(interaction: { user: { id: string }; member: unknown }): boolean {
-  return isAdmin(interaction.user.id) || hasRole(interaction, config.managerRoleIds);
+  return access(interaction, "manage");
+}
+
+function requiredAccess(interaction: {
+  commandName?: string;
+  customId?: string;
+  isAutocomplete(): boolean;
+  isChatInputCommand(): boolean;
+}): DiscordAccess | undefined {
+  if (interaction.isAutocomplete() || interaction.isChatInputCommand()) {
+    switch (interaction.commandName) {
+      case "servers":
+      case "status":
+      case "connect":
+      case "players":
+      case "uptime":
+        return "read";
+      case "host":
+        return "manage";
+      case "admin":
+        return "admin";
+      default:
+        return "manage";
+    }
+  }
+  const id = interaction.customId ?? "";
+  if (id.startsWith("sd:profile:") || id.startsWith("sd:restore:") || id.startsWith("sd:action:"))
+    return "manage";
+  if (id === "sd:host") return "manage";
+  if (id.startsWith("sd:")) return "read";
+  return undefined;
 }
 
 function recordPermissionDenial(
@@ -293,7 +344,7 @@ export function createBot(
           .catch((error: unknown) => logger.warn({ err: error }, "Falha na política de inatividade")),
       60_000,
     ).unref();
-    if (config.statusChannelId) {
+    if (config.statusChannelId && config.channel === "stable") {
       repository.setPanel(config.guildId!, config.statusChannelId, repository.getPanel()?.messageId ?? null);
       void updatePanel(client, repository, processManager);
       setInterval(() => void updatePanel(client, repository, processManager), config.panelUpdateSeconds * 1000).unref();
@@ -315,6 +366,42 @@ export function createBot(
       interaction.user.globalName ?? interaction.user.username,
       interaction.user.username,
     );
+
+    const required = requiredAccess(interaction);
+    const authorized = required === "admin"
+      ? isAdmin(interaction)
+      : required === "manage"
+        ? canManage(interaction)
+        : required === "read"
+          ? canRead(interaction)
+          : true;
+    if (required && !authorized) {
+      const label = interaction.isAutocomplete()
+        ? interaction.commandName
+        : interaction.isChatInputCommand()
+          ? interaction.commandName
+          : interaction.isMessageComponent()
+            ? interaction.customId
+            : "componente";
+      const serverId = interaction.isChatInputCommand() || interaction.isAutocomplete()
+        ? interaction.options.getString("servidor")
+        : interaction.isMessageComponent()
+          ? (interaction.customId.split(":").at(-1) ?? null)
+          : null;
+      if (interaction.isAutocomplete()) {
+        await interaction.respond([]);
+      } else if (interaction.isRepliable()) {
+        repository.audit("discord.permission.denied", serverId, interaction.user.id, { action: label, required });
+        recordPermissionDenial(repository, notificationService, String(label), serverId, interaction.user.id);
+        await interaction.reply({
+          content: required === "read"
+            ? "Seu cargo não tem permissão para consultar o NexHost."
+            : "Seu cargo não tem permissão para esta ação do NexHost.",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      return;
+    }
 
     if (interaction.isAutocomplete()) {
       const focused = interaction.options.getFocused(true);
@@ -993,7 +1080,7 @@ async function updatePanel(
   repository: ServerRepository,
   processManager: ProcessManager,
 ): Promise<void> {
-  if (!config.statusChannelId || !config.guildId) return;
+  if (config.channel !== "stable" || !config.statusChannelId || !config.guildId) return;
   try {
     const channel = await client.channels.fetch(config.statusChannelId);
     if (!channel || (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement)) {

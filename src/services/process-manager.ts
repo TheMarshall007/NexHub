@@ -24,6 +24,7 @@ import {
   type ProcessInspector,
 } from "./process-inspector.js";
 import { profileForServer, serverForProfile } from "./server-profiles.js";
+import { isDevelopmentFixture } from "./development-fixtures.js";
 
 export interface StartResourceAssessment {
   freeMemoryMb: number;
@@ -97,6 +98,12 @@ export class ProcessManager {
     this.processInspector = options.processInspector ?? inspectProcesses;
     this.portProbe = options.portProbe ?? probeLocalPort;
     this.logDataDirectory = options.logDataDirectory ?? config.dataDir;
+  }
+
+  private assertDevelopmentFixture(server: ServerRecord): void {
+    if (config.channel === "development" && !isDevelopmentFixture(server)) {
+      throw new Error("O canal development só pode operar os servidores sintéticos de teste incluídos.");
+    }
   }
 
   subscribeStateChanges(listener: ServerStateListener): () => void {
@@ -190,7 +197,9 @@ export class ProcessManager {
       return;
     }
 
-    const servers = this.repository.list();
+    const servers = this.repository
+      .list()
+      .filter((server) => config.channel !== "development" || isDevelopmentFixture(server));
     const matchesByServer = new Map(servers.map((server) => [server.id, this.configuredProfileMatches(server, processList)]));
     const ambiguousPids = new Set<number>();
     for (const server of servers) {
@@ -363,6 +372,8 @@ export class ProcessManager {
       servers.map(async (server) => {
         const blockers: string[] = [];
         if (!server.enabled) blockers.push("Cadastro desabilitado.");
+        if (config.channel === "development" && !isDevelopmentFixture(server))
+          blockers.push("O canal development só pode iniciar os servidores sintéticos de teste incluídos no pacote.");
         if (server.state !== "OFFLINE" && server.state !== "ERROR" && server.state !== "UNKNOWN")
           blockers.push(`Estado ${server.state} não permite iniciar até reconciliação local.`);
         if (server.state === "UNKNOWN" && processError)
@@ -497,10 +508,12 @@ export class ProcessManager {
   }
 
   async getPlayers(server: ServerRecord): Promise<string[] | null> {
+    this.assertDevelopmentFixture(server);
     return (await this.adapters.get(server.adapter)?.getPlayers(server)) ?? null;
   }
 
   async getPlayerCount(server: ServerRecord): Promise<number | null> {
+    this.assertDevelopmentFixture(server);
     return (await this.adapters.get(server.adapter)?.getPlayerCount(server)) ?? null;
   }
 
@@ -541,6 +554,7 @@ export class ProcessManager {
     const profile = profileForServer(server, profileId);
     const runtimeServer = serverForProfile(server, profile);
     server = runtimeServer;
+    this.assertDevelopmentFixture(server);
     if (this.pendingOfflineOperations.has(server.id))
       throw new Error("Há um backup ou restauração em andamento para este servidor. Consulte o progresso antes de tentar iniciar novamente.");
     if (this.pendingStarts.has(server.id))
@@ -699,8 +713,10 @@ export class ProcessManager {
   }
 
   async stop(server: ServerRecord, actorId: string | null): Promise<void> {
+    this.assertDevelopmentFixture(server);
     const active = this.activeProfileServer(server);
     server = active.server;
+    this.assertDevelopmentFixture(server);
     if (this.pendingOfflineOperations.has(server.id))
       throw new Error("Um backup deste servidor está em andamento; tente novamente depois.");
     if (this.pendingStops.has(server.id))

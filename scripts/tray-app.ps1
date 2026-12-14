@@ -1,10 +1,11 @@
-param([Parameter(Mandatory = $true)][string]$ProjectRoot)
+param([Parameter(Mandatory = $true)][string]$ProjectRoot, [switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, 'Local\NexHostTray'
+$channelName = if ($env:NEXHOST_CHANNEL -eq 'development') { 'development' } else { 'stable' }
+$mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, "Local\NexHostTray-$channelName"
 if (-not $mutex.WaitOne(0, $false)) { exit 0 }
 
 $script:ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
@@ -25,7 +26,12 @@ $script:ActionErrorLog = ''
 $script:ActionOutputLog = ''
 $script:PidPath = Join-Path $script:DataDirectory 'serverdock.pid'
 $script:ShutdownLogPath = Join-Path $script:DataDirectory 'logs\nexhost\tray\shutdown.jsonl'
-$script:NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+$BundledNode = Join-Path $script:ProjectRoot 'runtime\node.exe'
+if (Test-Path -LiteralPath $BundledNode -PathType Leaf) {
+    $script:NodePath = $BundledNode
+} else {
+    $script:NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+}
 $diagnosticsPath = Join-Path $PSScriptRoot 'tray-shutdown-diagnostics.ps1'
 . $diagnosticsPath
 $script:PowerShellPath = (Get-Command powershell.exe -ErrorAction Stop).Source
@@ -37,7 +43,10 @@ $script:Form.Opacity = 0
 $script:Form.Size = New-Object System.Drawing.Size(1, 1)
 $script:Form.Text = 'NexHost tray host'
 
-$script:TrayIconPath = Join-Path $script:ProjectRoot 'desktop\assets\nexhost.ico'
+$script:TrayIconPath = Join-Path $script:ProjectRoot 'nexhost.ico'
+if (-not (Test-Path -LiteralPath $script:TrayIconPath -PathType Leaf)) {
+    $script:TrayIconPath = Join-Path $script:ProjectRoot 'desktop\assets\nexhost.ico'
+}
 $script:TrayIcon = [System.Drawing.SystemIcons]::Application
 $script:OwnsTrayIcon = $false
 if (Test-Path -LiteralPath $script:TrayIconPath -PathType Leaf) {
@@ -57,6 +66,31 @@ $script:StatusItem = $menu.Items.Add('NexHost: verificando...')
 $script:StatusItem.Enabled = $false
 $menu.Items.Add('-') | Out-Null
 $openItem = $menu.Items.Add('Abrir painel web')
+$startupItem = $menu.Items.Add('Iniciar com o Windows')
+$startupItem.CheckOnClick = $true
+$startupRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$startupValue = "NexHost-$channelName"
+try { $startupItem.Checked = $null -ne (Get-ItemProperty -Path $startupRunKey -Name $startupValue -ErrorAction Stop) }
+catch { $startupItem.Checked = $false }
+$script:StartupUpdating = $false
+$startupItem.Add_CheckedChanged({
+    if ($script:StartupUpdating) { return }
+    try {
+        if ($startupItem.Checked) {
+            $startTrayScript = Join-Path $script:ProjectRoot 'scripts\start-tray.ps1'
+            $startupCommand = '"{0}" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}" -Background' -f $script:PowerShellPath, $startTrayScript
+            New-Item -Path $startupRunKey -Force | Out-Null
+            Set-ItemProperty -Path $startupRunKey -Name $startupValue -Value $startupCommand
+        } else {
+            Remove-ItemProperty -Path $startupRunKey -Name $startupValue -ErrorAction SilentlyContinue
+        }
+    } catch {
+        $script:StartupUpdating = $true
+        $startupItem.Checked = -not $startupItem.Checked
+        $script:StartupUpdating = $false
+        [System.Windows.Forms.MessageBox]::Show('O Windows não permitiu alterar a inicialização: ' + $_.Exception.Message, 'NexHost', 'OK', 'Error') | Out-Null
+    }
+})
 $stopItem = $menu.Items.Add('Desligar NexHost...')
 $menu.Items.Add('-') | Out-Null
 $exitItem = $menu.Items.Add('Sair da bandeja (NexHost continua ativo)')
@@ -266,7 +300,11 @@ $timer.Add_Tick({
 $script:Form.Add_Shown({
     $script:Form.Hide()
     $timer.Start()
-    Start-NexHostAction -Name 'abrir o painel' -ScriptName 'open-nexhost.ps1'
+    if ($Background) {
+        Start-NexHostAction -Name 'iniciar o controlador' -ScriptName 'start.ps1'
+    } else {
+        Start-NexHostAction -Name 'abrir o painel' -ScriptName 'open-nexhost.ps1'
+    }
 })
 $script:Form.Add_FormClosed({
     $timer.Stop()
