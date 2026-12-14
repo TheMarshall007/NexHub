@@ -40,6 +40,7 @@ import {
 import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
 import { parseEnshroudedConfig } from "../../src/adapters/enshrouded-config.js";
 import { api, authStatus, login, logout, type BackupProgress, type BackupSummary, type Overview, type ServerItem } from "./api";
+import { groupBackupsByProfile } from "./backup-groups";
 
 type Page = "overview" | "servers" | "settings" | "discord" | "logs";
 type FormInput = z.input<typeof serverConfigSchema>;
@@ -339,6 +340,7 @@ function BackupManagerModal({
   onRestore: (backup: BackupSummary) => void;
 }) {
   const offline = server.state === "OFFLINE" && !server.managed;
+  const backupGroups = groupBackupsByProfile(server.profiles, backups);
   return (
     <div
       className="modal-backdrop"
@@ -368,8 +370,7 @@ function BackupManagerModal({
           <p className="empty-inline">Carregando backups…</p>
         ) : (
           <div className="backup-profile-list">
-            {server.profiles.map((profile) => {
-              const profileBackups = backups.filter((backup) => backup.profileId === profile.id);
+            {backupGroups.map(({ profile, backups: profileBackups }) => {
               const profileProgress = progress?.profileId === profile.id ? progress : undefined;
               return (
                 <section className="backup-profile-group" key={profile.id}>
