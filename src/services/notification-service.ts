@@ -14,17 +14,12 @@ function safeMessage(value: string): string {
     .slice(0, 1000);
 }
 
-function actorFor(source: NotificationSource, actor: string): string {
-  if (source === "web") return "Administrador local";
-  if (source === "system") return "NexHost";
-  return actor.slice(0, 100);
-}
-
 export class NotificationService {
   private readonly unsubscribeProgress: () => void;
   private readonly unsubscribeState: (() => void) | undefined;
   private readonly activeServerOperations = new Set<string>();
   private readonly lastProgressWrite = new Map<string, number>();
+  private readonly discordActors = new Map<string, string>();
 
   constructor(
     private readonly repository: ServerRepository,
@@ -48,6 +43,21 @@ export class NotificationService {
     this.repository.pruneNotifications(new Date(Date.now() - 90 * 24 * 60 * 60 * 1000));
   }
 
+  rememberDiscordActor(id: string, displayName: string, username: string): void {
+    this.discordActors.delete(id);
+    this.discordActors.set(id, `${displayName} (@${username}, ID: ${id})`.slice(0, 160));
+    if (this.discordActors.size > 500) {
+      const oldest = this.discordActors.keys().next().value as string | undefined;
+      if (oldest) this.discordActors.delete(oldest);
+    }
+  }
+
+  private actorFor(source: NotificationSource, actor: string): string {
+    if (source === "web") return "Administrador local";
+    if (source === "system") return "NexHost";
+    return this.discordActors.get(actor) ?? actor.slice(0, 100);
+  }
+
   begin(server: ServerRecord, action: string, source: NotificationSource, actor: string, profileName?: string): string {
     const operationId = randomUUID();
     this.activeServerOperations.add(server.id);
@@ -58,7 +68,7 @@ export class NotificationService {
       profileName: profileName ?? null,
       action,
       source,
-      actor: actorFor(source, actor),
+      actor: this.actorFor(source, actor),
       status: "pending",
       message: "Solicitação recebida; aguardando confirmação.",
     });
@@ -90,7 +100,7 @@ export class NotificationService {
       profileName: options.profileName ?? null,
       action: options.action,
       source: options.source,
-      actor: actorFor(options.source, options.actor),
+      actor: this.actorFor(options.source, options.actor),
       status: options.status,
       message: safeMessage(options.message),
     });
@@ -157,7 +167,7 @@ export class NotificationService {
         profileName: progress.profileName,
         action: progress.action === "backup" ? "Criar backup" : "Restaurar backup",
         source,
-        actor: actorFor(source, progress.actorId),
+        actor: this.actorFor(source, progress.actorId),
         status,
         message: safeMessage(message),
       });

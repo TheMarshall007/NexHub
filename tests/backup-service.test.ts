@@ -73,6 +73,21 @@ afterEach(async () => {
 });
 
 describe("save backups", () => {
+  it("shows a Discord name and stable user ID for audit", async () => {
+    const { repository, service } = await fixture();
+    const notifications = new NotificationService(repository, service);
+    notifications.rememberDiscordActor("user-123", "Marshall", "marshall007");
+    notifications.event({
+      action: "start",
+      source: "discord",
+      actor: "user-123",
+      status: "pending",
+      message: "Solicitação recebida.",
+    });
+    expect(repository.listNotifications()[0]?.actor).toBe("Marshall (@marshall007, ID: user-123)");
+    notifications.close();
+  });
+
   it("persists backup progress and its final result as one notification", async () => {
     const { repository, service } = await fixture();
     const notifications = new NotificationService(repository, service);

@@ -281,6 +281,12 @@ export function createBot(
       return;
     }
 
+    notificationService?.rememberDiscordActor(
+      interaction.user.id,
+      interaction.user.globalName ?? interaction.user.username,
+      interaction.user.username,
+    );
+
     if (interaction.isAutocomplete()) {
       const focused = interaction.options.getFocused(true);
       const typed = focused.value.toLocaleLowerCase("pt-BR");
@@ -589,6 +595,11 @@ export function createBot(
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
+    notificationService?.rememberDiscordActor(
+      interaction.user.id,
+      interaction.user.globalName ?? interaction.user.username,
+      interaction.user.username,
+    );
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith("sd:profile:")) {
       const [, , action, id] = interaction.customId.split(":");
       const server = id ? repository.get(id) : undefined;
