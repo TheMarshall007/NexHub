@@ -20,6 +20,16 @@ export interface ServerItem {
   executablePath: string;
   workingDirectory: string;
   saveDirectory?: string;
+  profiles: {
+    id: string;
+    name: string;
+    executablePath: string;
+    workingDirectory: string;
+    saveDirectory?: string;
+    args: string[];
+  }[];
+  activeProfileId: string | null;
+  activeProfileName: string | null;
   logDirectory?: string;
   args: string[];
   environmentReferences: Record<string, string>;
@@ -64,7 +74,77 @@ export interface Overview {
   discord: { configured: boolean; connected: boolean; user: string | null };
 }
 
+export interface BackupSummary {
+  id: string;
+  serverId: string;
+  profileId: string;
+  profileName: string;
+  createdAt: string;
+  sizeBytes: number;
+  sha256: string;
+  kind: "manual" | "restore-safety";
+}
+
+export interface BackupProgress {
+  operationId: string;
+  serverId: string;
+  profileId: string;
+  profileName: string;
+  action: "backup" | "restore";
+  state: "running" | "complete" | "failed";
+  stage: string;
+  percent: number;
+  filesCompleted: number;
+  totalFiles: number;
+  bytesCompleted: number;
+  totalBytes: number;
+  startedAt: string;
+  updatedAt: string;
+  message?: string;
+}
+
+export interface BackupState {
+  backups: BackupSummary[];
+  progress: BackupProgress[];
+  policies?: BackupProfileState[];
+}
+
+export interface NotificationItem {
+  id: number;
+  operationId: string;
+  serverId: string | null;
+  serverName: string;
+  profileName: string | null;
+  action: string;
+  source: "web" | "discord" | "system";
+  actor: string;
+  status: "pending" | "success" | "failed" | "unconfirmed" | "warning" | "info";
+  message: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+  readAt: string | null;
+}
+
+export interface BackupProfileState {
+  profileId: string;
+  maxBackups: number;
+  intervalHours: number;
+  cooldownRemainingMs: number;
+  cooldownBypassAvailable: boolean;
+}
+
 let csrfToken: string | undefined;
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly operationProgress?: BackupProgress,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
@@ -74,8 +154,12 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && csrfToken) headers.set("x-csrf-token", csrfToken);
   const response = await fetch(url, { ...init, headers, credentials: "same-origin" });
   if (response.status === 204) return undefined as T;
-  const result = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) throw new Error(result.error ?? `Request failed (${response.status}).`);
+  const result = (await response.json().catch(() => ({}))) as T & {
+    error?: string;
+    operationProgress?: BackupProgress;
+  };
+  if (!response.ok)
+    throw new ApiError(result.error ?? `Request failed (${response.status}).`, result.operationProgress);
   return result;
 }
 
@@ -112,8 +196,11 @@ export const api = {
       body: JSON.stringify(data),
     }),
   removeServer: (id: string) => request<void>(`/api/servers/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  serverAction: (id: string, action: "start" | "stop" | "restart") =>
-    request<{ server: ServerItem }>(`/api/servers/${encodeURIComponent(id)}/${action}`, { method: "POST", body: "{}" }),
+  serverAction: (id: string, action: "start" | "stop" | "restart", profileId?: string) =>
+    request<{ server: ServerItem }>(`/api/servers/${encodeURIComponent(id)}/${action}`, {
+      method: "POST",
+      body: JSON.stringify(profileId ? { profileId } : {}),
+    }),
   setMaintenance: (id: string, enabled: boolean, reason: string) =>
     request<{ server: ServerItem }>(`/api/servers/${encodeURIComponent(id)}/maintenance`, {
       method: "PUT",
@@ -121,6 +208,36 @@ export const api = {
     }),
   players: (id: string) =>
     request<{ players: string[] | null; supported: boolean }>(`/api/servers/${encodeURIComponent(id)}/players`),
+  backups: () => request<BackupState>("/api/backups"),
+  operationProgress: () => request<{ progress: BackupProgress[] }>("/api/operations/progress"),
+  serverBackups: (serverId: string) =>
+    request<BackupState>("/api/servers/" + encodeURIComponent(serverId) + "/backups"),
+  setBackupPolicy: (serverId: string, profileId: string, policy: { maxBackups: number; intervalHours: number }) =>
+    request<{ policy: BackupProfileState }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(policy),
+      },
+    ),
+  resetBackupCooldown: (serverId: string, profileId: string) =>
+    request<{ policy: BackupProfileState }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}/reset-cooldown`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
+  createBackup: (serverId: string, profileId: string) =>
+    request<{ backup: BackupSummary; removedOlderBackups: number; warning?: string }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups`,
+      { method: "POST", body: JSON.stringify({ profileId }) },
+    ),
+  restoreBackup: (serverId: string, backupId: string) =>
+    request<{ backup: BackupSummary; safetyBackup?: BackupSummary; warning?: string }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: "POST", body: "{}" },
+    ),
   logs: () =>
     request<{
       audit: {
@@ -140,6 +257,14 @@ export const api = {
         startReason: string;
       }[];
     }>("/api/logs"),
+  notifications: (before?: number) =>
+    request<{ notifications: NotificationItem[]; unreadCount: number; hasMore: boolean }>(
+      `/api/notifications?limit=100${before ? `&before=${before}` : ""}`,
+    ),
+  markNotificationRead: (id: number) =>
+    request<{ unreadCount: number }>(`/api/notifications/${id}/read`, { method: "PATCH", body: "{}" }),
+  markAllNotificationsRead: () =>
+    request<{ markedRead: number; unreadCount: number }>("/api/notifications/read-all", { method: "POST", body: "{}" }),
   root: (action: "add" | "remove", path: string) =>
     request<{ allowedRoots: string[] }>("/api/settings/roots", {
       method: "POST",

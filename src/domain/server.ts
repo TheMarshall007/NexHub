@@ -12,6 +12,17 @@ export const serverStateSchema = z.enum([
   "UNKNOWN",
 ]);
 
+export const serverLaunchProfileSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/),
+  name: z.string().trim().min(1).max(80),
+  executablePath: z.string().min(1),
+  workingDirectory: z.string().min(1),
+  saveDirectory: z.string().max(1024).optional(),
+  args: z.array(z.string().max(512)).max(64).default([]),
+});
+
+export type ServerLaunchProfile = z.infer<typeof serverLaunchProfileSchema>;
+
 const serverConfigInputSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,47}$/),
@@ -22,6 +33,7 @@ const serverConfigInputSchema = z
     executablePath: z.string().min(1),
     workingDirectory: z.string().min(1),
     saveDirectory: z.string().max(1024).optional(),
+    profiles: z.array(serverLaunchProfileSchema).min(1).max(16).optional(),
     logDirectory: z.string().max(1024).optional(),
     args: z.array(z.string().max(512)).max(64).default([]),
     environmentReferences: z.record(z.string(), z.string()).default({}),
@@ -48,6 +60,30 @@ const serverConfigInputSchema = z
     enabled: z.boolean().default(true),
   })
   .superRefine((server, context) => {
+    const profileIds = new Set<string>();
+    const profileNames = new Set<string>();
+    for (const [index, profile] of (server.profiles ?? []).entries()) {
+      if (profileIds.has(profile.id)) {
+        context.addIssue({ code: "custom", path: ["profiles", index, "id"], message: "ID de perfil duplicado." });
+      }
+      profileIds.add(profile.id);
+      const normalizedName = profile.name.toLocaleLowerCase("pt-BR");
+      if (profileNames.has(normalizedName)) {
+        context.addIssue({
+          code: "custom",
+          path: ["profiles", index, "name"],
+          message: "Os nomes dos mundos devem ser únicos neste servidor.",
+        });
+      }
+      profileNames.add(normalizedName);
+      if (/\.(bat|cmd|ps1)$/i.test(profile.executablePath) && profile.args.length > 0) {
+        context.addIssue({
+          code: "custom",
+          path: ["profiles", index, "args"],
+          message: "Launchers de script devem carregar seus argumentos diretamente.",
+        });
+      }
+    }
     const reservedEnvironment = new Set([
       "PATH",
       "COMSPEC",
@@ -126,12 +162,35 @@ const serverConfigInputSchema = z
     }
   });
 
-export const serverConfigSchema = serverConfigInputSchema.transform(({ port, ...server }) => ({
-  ...server,
-  gamePort: server.gamePort ?? port,
-  gameProtocol:
-    server.gameProtocol ?? (server.adapter === "project-zomboid" || server.adapter === "enshrouded" ? "udp" : "tcp"),
-}));
+export const serverConfigSchema = serverConfigInputSchema.transform(({ port, ...server }) => {
+  const profiles = server.profiles
+    ? [
+        {
+          ...server.profiles[0]!,
+          executablePath: server.executablePath,
+          workingDirectory: server.workingDirectory,
+          args: server.args,
+        },
+        ...server.profiles.slice(1),
+      ]
+    : [
+      {
+        id: `default-${server.id}`,
+        name: server.name,
+        executablePath: server.executablePath,
+        workingDirectory: server.workingDirectory,
+        ...(server.saveDirectory === undefined ? {} : { saveDirectory: server.saveDirectory }),
+        args: server.args,
+      },
+    ];
+  return {
+    ...server,
+    profiles,
+    gamePort: server.gamePort ?? port,
+    gameProtocol:
+      server.gameProtocol ?? (server.adapter === "project-zomboid" || server.adapter === "enshrouded" ? "udp" : "tcp"),
+  };
+});
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;
 export type ServerConfigInput = z.input<typeof serverConfigSchema>;

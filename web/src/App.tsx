@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useFieldArray, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
   Activity,
+  Archive,
+  Bell,
   ArrowDownToLine,
   ArrowUpRight,
   Check,
@@ -27,6 +29,7 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   Settings2,
   ShieldCheck,
@@ -37,9 +40,23 @@ import {
 } from "lucide-react";
 import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
 import { parseEnshroudedConfig } from "../../src/adapters/enshrouded-config.js";
-import { api, authStatus, login, logout, type Overview, type ServerItem } from "./api";
+import { formatDuration, getProgressTiming } from "../../src/domain/progress-timing.js";
+import {
+  api,
+  authStatus,
+  login,
+  logout,
+  ApiError,
+  type BackupProfileState,
+  type BackupProgress,
+  type BackupSummary,
+  type NotificationItem,
+  type Overview,
+  type ServerItem,
+} from "./api";
+import { groupBackupsByProfile } from "./backup-groups";
 
-type Page = "overview" | "servers" | "settings" | "discord" | "logs";
+type Page = "overview" | "servers" | "settings" | "discord" | "notifications" | "logs";
 type FormInput = z.input<typeof serverConfigSchema>;
 
 const nav: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
@@ -47,11 +64,18 @@ const nav: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "servers", label: "Servidores", icon: Server },
   { id: "settings", label: "Configurações", icon: Settings2 },
   { id: "discord", label: "Discord", icon: Gamepad2 },
+  { id: "notifications", label: "Notificações", icon: Bell },
   { id: "logs", label: "Logs e auditoria", icon: FileClock },
 ];
 
 function formatMb(value: number): string {
   return value >= 1024 ? `${(value / 1024).toFixed(1)} GB` : `${value} MB`;
+}
+
+function formatBytes(value: number): string {
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(value / 1024))} KB`;
 }
 
 function formatUptime(seconds: number): string {
@@ -102,7 +126,7 @@ function LoginScreen({ onLogin }: { onLogin: () => Promise<void> }) {
     <main className="login-shell">
       <div className="login-card">
         <div className="brand-mark large">
-          <Server size={23} />
+          <img src="/nexhost-mark.png" alt="" aria-hidden="true" />
         </div>
         <p className="eyebrow">ADMINISTRAÇÃO LOCAL</p>
         <h1>Bem-vindo ao NexHost</h1>
@@ -165,6 +189,33 @@ function MetricCard({
   );
 }
 
+function BackupProgressStatus({ progress }: { progress: BackupProgress }) {
+  const timing = getProgressTiming(progress);
+  const action = progress.action === "backup" ? "backup" : "restauração";
+  const files =
+    progress.totalFiles > 0
+      ? ` · ${progress.filesCompleted.toLocaleString("pt-BR")}/${progress.totalFiles.toLocaleString("pt-BR")} arquivos`
+      : "";
+  const eta =
+    timing.estimatedRemainingSeconds === undefined
+      ? ""
+      : ` · estimativa de ${formatDuration(timing.estimatedRemainingSeconds)} restantes`;
+  return (
+    <div className="backup-progress-blocker" role="status" aria-live="polite">
+      <strong>
+        Início bloqueado enquanto o {action} de {progress.profileName} está em andamento.
+      </strong>
+      <progress max={100} value={progress.percent} aria-label={`Progresso do ${action}`} />
+      <small>
+        {progress.message ?? progress.stage} · {progress.percent}%{files} · decorrido{" "}
+        {formatDuration(timing.elapsedSeconds)}
+        {eta}
+      </small>
+      <small>Esta tentativa não foi enfileirada. Tente iniciar novamente após a conclusão.</small>
+    </div>
+  );
+}
+
 function ServerCard({
   server,
   onAction,
@@ -172,21 +223,27 @@ function ServerCard({
   onRemove,
   onPlayers,
   onMaintenance,
+  progress,
+  onManageBackups,
   busy,
 }: {
   server: ServerItem;
-  onAction: (id: string, action: "start" | "stop" | "restart") => void;
+  onAction: (id: string, action: "start" | "stop" | "restart", profileId?: string) => void;
   onEdit: (server: ServerItem) => void;
   onRemove: (server: ServerItem) => void;
   onPlayers: (server: ServerItem) => void;
   onMaintenance: (server: ServerItem) => void;
+  progress?: BackupProgress;
+  onManageBackups: (server: ServerItem) => void;
   busy: boolean;
 }) {
+  const [selectedProfileId, setSelectedProfileId] = useState(server.profiles[0]?.id ?? `default-${server.id}`);
   const canStart =
     server.enabled &&
     ["OFFLINE", "ERROR", "UNKNOWN"].includes(server.state) &&
     !server.maintenance.enabled &&
-    server.startBlockers.length === 0;
+    server.startBlockers.length === 0 &&
+    !progress;
   const canStop = server.managed && server.supportsShutdown && ["RUNNING", "ONLINE"].includes(server.state);
   return (
     <article className="server-card">
@@ -231,7 +288,11 @@ function ServerCard({
         </div>
         <div>
           <span>Processo</span>
-          <strong>{server.managed ? "Gerenciado" : "Não vinculado"}</strong>
+          <strong>
+            {server.managed
+              ? `Gerenciado${server.activeProfileName ? ` · ${server.activeProfileName}` : ""}`
+              : "Não vinculado"}
+          </strong>
         </div>
       </div>
       {server.maintenance.enabled && (
@@ -240,8 +301,28 @@ function ServerCard({
           {server.maintenance.reason ? ` · ${server.maintenance.reason}` : " ativa"}
         </div>
       )}
+      {server.profiles.length > 1 && (
+        <label className="field-label launch-profile-select">
+          Mundo para iniciar
+          <select
+            value={selectedProfileId}
+            onChange={(event) => setSelectedProfileId(event.target.value)}
+            disabled={busy}
+          >
+            {server.profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <div className="server-card-footer">
-        <Button variant="primary" disabled={!canStart || busy} onClick={() => onAction(server.id, "start")}>
+        <Button
+          variant="primary"
+          disabled={!canStart || busy}
+          onClick={() => onAction(server.id, "start", selectedProfileId)}
+        >
           <ArrowUpRight size={15} /> Iniciar
         </Button>
         <Button disabled={!canStop || busy} onClick={() => onAction(server.id, "stop")}>
@@ -257,6 +338,13 @@ function ServerCard({
           <Trash2 size={16} />
         </button>
       </div>
+      <div className="backup-tools">
+        <Button onClick={() => onManageBackups(server)}>
+          <Archive size={14} /> Gerenciar backups
+        </Button>
+        {progress && <span role="status">Operação em andamento · {progress.percent}%</span>}
+      </div>
+      {progress && <BackupProgressStatus progress={progress} />}
       {server.startBlockers.length > 0 && (
         <div className="card-hint start-blockers" role="status">
           <CircleHelp size={14} />
@@ -280,17 +368,241 @@ function ServerCard({
   );
 }
 
+function BackupManagerModal({
+  server,
+  backups,
+  progress,
+  busy,
+  loading,
+  error,
+  onClose,
+  onCreate,
+  onRestore,
+  policies,
+  onSavePolicy,
+  onResetCooldown,
+}: {
+  server: ServerItem;
+  backups: BackupSummary[];
+  progress?: BackupProgress;
+  busy: boolean;
+  loading: boolean;
+  error?: string;
+  onClose: () => void;
+  onCreate: (profileId: string) => void;
+  onRestore: (backup: BackupSummary) => void;
+  policies: BackupProfileState[];
+  onSavePolicy: (profileId: string, policy: { maxBackups: number; intervalHours: number }) => void;
+  onResetCooldown: (profileId: string) => void;
+}) {
+  const offline = server.state === "OFFLINE" && !server.managed;
+  const backupGroups = groupBackupsByProfile(server.profiles, backups);
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section className="backup-manager-modal" role="dialog" aria-modal="true" aria-labelledby="backup-manager-title">
+        <div className="modal-head">
+          <div>
+            <p className="eyebrow">BACKUPS LOCAIS · {backups.length} CÓPIAS</p>
+            <h2 id="backup-manager-title">{server.name}</h2>
+            <p className="muted">Histórico separado por mundo. Os arquivos permanecem neste computador.</p>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Fechar">
+            <X size={20} />
+          </button>
+        </div>
+        {!offline && (
+          <div className="backup-notice" role="status">
+            Para criar ou restaurar uma cópia, o servidor precisa estar confirmado OFFLINE. Estado atual: {server.state}
+            .
+          </div>
+        )}
+        {error && <div className="inline-error">{error}</div>}
+        {loading ? (
+          <p className="empty-inline">Carregando backups…</p>
+        ) : (
+          <div className="backup-profile-list">
+            {backupGroups.map(({ profile, backups: profileBackups }) => {
+              const profileProgress = progress?.profileId === profile.id ? progress : undefined;
+              const policy = policies.find((item) => item.profileId === profile.id) ?? {
+                profileId: profile.id,
+                maxBackups: 2,
+                intervalHours: 6,
+                cooldownRemainingMs: 0,
+                cooldownBypassAvailable: false,
+              };
+              return (
+                <section className="backup-profile-group" key={profile.id}>
+                  <div className="backup-profile-head">
+                    <div>
+                      <h3>{profile.name}</h3>
+                      <small>
+                        {profileBackups.length} backup{profileBackups.length === 1 ? "" : "s"}
+                      </small>
+                    </div>
+                    <Button
+                      disabled={!offline || busy || Boolean(progress) || !profile.saveDirectory}
+                      onClick={() => onCreate(profile.id)}
+                    >
+                      <Archive size={14} /> Criar backup
+                    </Button>
+                  </div>
+                  {!profile.saveDirectory && (
+                    <p className="backup-empty">Este mundo não tem diretório de save configurado.</p>
+                  )}
+                  <BackupPolicyControls
+                    policy={policy}
+                    disabled={busy || Boolean(progress)}
+                    onSave={(value) => onSavePolicy(profile.id, value)}
+                    onReset={() => onResetCooldown(profile.id)}
+                  />
+                  {profileProgress && (
+                    <div className="backup-progress" role="status" aria-live="polite">
+                      <div>
+                        <span>
+                          {profileProgress.action === "backup" ? "Backup" : "Restauração"} ·{" "}
+                          {profileProgress.message ?? profileProgress.stage}
+                        </span>
+                        <strong>{profileProgress.percent}%</strong>
+                      </div>
+                      <progress max={100} value={profileProgress.percent} />
+                      {profileProgress.totalFiles > 0 && (
+                        <small>
+                          {profileProgress.filesCompleted.toLocaleString("pt-BR")} /{" "}
+                          {profileProgress.totalFiles.toLocaleString("pt-BR")} arquivos
+                        </small>
+                      )}
+                    </div>
+                  )}
+                  {profileBackups.length ? (
+                    <div className="backup-list">
+                      {profileBackups.map((backup) => (
+                        <div className="backup-row" key={backup.id}>
+                          <span>
+                            <strong>{new Date(backup.createdAt).toLocaleString("pt-BR")}</strong>
+                            <small>
+                              {formatBytes(backup.sizeBytes)}
+                              {backup.kind === "restore-safety" ? " · cópia de segurança" : ""}
+                            </small>
+                          </span>
+                          <Button disabled={!offline || busy || Boolean(progress)} onClick={() => onRestore(backup)}>
+                            <RotateCcw size={13} /> Restaurar
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="backup-empty">Nenhum backup registrado para este mundo.</p>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
+        <p className="backup-restore-note">
+          Antes de substituir o mundo, o NexHost guarda uma cópia de segurança do save atual.
+        </p>
+        <Button className="backup-manager-close" onClick={onClose}>
+          Fechar
+        </Button>
+      </section>
+    </div>
+  );
+}
+
+function BackupPolicyControls({
+  policy,
+  disabled,
+  onSave,
+  onReset,
+}: {
+  policy: BackupProfileState;
+  disabled: boolean;
+  onSave: (value: { maxBackups: number; intervalHours: number }) => void;
+  onReset: () => void;
+}) {
+  const [maxBackups, setMaxBackups] = useState(policy.maxBackups);
+  const [intervalHours, setIntervalHours] = useState(policy.intervalHours);
+  useEffect(() => {
+    setMaxBackups(policy.maxBackups);
+    setIntervalHours(policy.intervalHours);
+  }, [policy.maxBackups, policy.intervalHours]);
+  const remainingHours = Math.ceil(policy.cooldownRemainingMs / 3_600_000);
+  return (
+    <div className="backup-policy-controls">
+      <label>
+        Máximo de backups
+        <input
+          type="number"
+          min={2}
+          max={50}
+          value={maxBackups}
+          disabled={disabled}
+          onChange={(event) => setMaxBackups(Number(event.target.value))}
+        />
+      </label>
+      <label>
+        Intervalo (horas)
+        <input
+          type="number"
+          min={0}
+          max={168}
+          value={intervalHours}
+          disabled={disabled}
+          onChange={(event) => setIntervalHours(Number(event.target.value))}
+        />
+      </label>
+      <Button
+        disabled={disabled || (maxBackups === policy.maxBackups && intervalHours === policy.intervalHours)}
+        onClick={() => onSave({ maxBackups, intervalHours })}
+      >
+        Salvar limite
+      </Button>
+      <Button disabled={disabled || policy.cooldownBypassAvailable} onClick={onReset}>
+        Liberar backup imediato
+      </Button>
+      <small>
+        {policy.cooldownBypassAvailable
+          ? "Um backup imediato já está liberado e só será consumido quando uma cópia terminar."
+          : policy.cooldownRemainingMs > 0
+            ? `Próximo backup em aproximadamente ${remainingHours} h. Intervalo 0 desativa a espera.`
+            : "Backup liberado pelo intervalo atual."}
+      </small>
+    </div>
+  );
+}
+
 function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose: () => void; onSaved: () => void }) {
   const [review, setReview] = useState<ServerConfig>();
   const [saving, setSaving] = useState(false);
   const [importError, setImportError] = useState("");
+  const [newDefaultProfileId] = useState(() => `profile-${crypto.randomUUID()}`);
   const [argsText, setArgsText] = useState(JSON.stringify(server?.args ?? [], null, 2));
   const [envText, setEnvText] = useState(JSON.stringify(server?.environmentReferences ?? {}, null, 2));
   const form = useForm<FormInput, unknown, ServerConfig>({
     resolver: zodResolver(serverConfigSchema),
     mode: "onChange",
     defaultValues: server
-      ? (server as unknown as FormInput)
+      ? ({
+          ...server,
+          profiles: server.profiles?.length
+            ? server.profiles
+            : [
+                {
+                  id: `default-${server.id}`,
+                  name: server.name,
+                  executablePath: server.executablePath,
+                  workingDirectory: server.workingDirectory,
+                  ...(server.saveDirectory ? { saveDirectory: server.saveDirectory } : {}),
+                  args: server.args,
+                },
+              ],
+        } as unknown as FormInput)
       : {
           id: "server-01",
           name: "",
@@ -309,8 +621,18 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
           estimatedRamMb: 1024,
           startupTimeoutSeconds: 180,
           enabled: true,
+          profiles: [
+            {
+              id: newDefaultProfileId,
+              name: "Mundo principal",
+              executablePath: "",
+              workingDirectory: "",
+              args: [],
+            },
+          ],
         },
   });
+  const profileFields = useFieldArray({ control: form.control, name: "profiles" });
   const currentName = form.watch("name");
   const currentId = form.watch("id");
   const currentAdapter = form.watch("adapter");
@@ -345,7 +667,26 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
     }
   };
 
-  const reviewForm = form.handleSubmit((values) => setReview(values));
+  const reviewForm = form.handleSubmit((values) => {
+    const currentProfiles = values.profiles ?? [];
+    const defaultProfile = currentProfiles[0];
+    setReview({
+      ...values,
+      profiles: [
+        {
+          id: defaultProfile?.id ?? newDefaultProfileId,
+          name: defaultProfile?.name || values.name,
+          executablePath: values.executablePath,
+          workingDirectory: values.workingDirectory,
+          ...((defaultProfile?.saveDirectory ?? values.saveDirectory)
+            ? { saveDirectory: defaultProfile?.saveDirectory ?? values.saveDirectory }
+            : {}),
+          args: values.args,
+        },
+        ...currentProfiles.slice(1),
+      ],
+    });
+  });
   const save = async () => {
     if (!review) return;
     setSaving(true);
@@ -465,6 +806,79 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                     {fieldError("description") && <small className="field-error">{fieldError("description")}</small>}
                   </label>
                 </div>
+              </div>
+              <div className="profile-editor">
+                <div className="profile-editor-head">
+                  <div>
+                    <h4>Mundos e saves</h4>
+                    <p>
+                      O launcher acima define o primeiro mundo. Informe o caminho exato do save e adicione outros mundos
+                      quando necessário.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    onClick={() =>
+                      profileFields.append({
+                        id: `profile-${crypto.randomUUID()}`,
+                        name: "Novo mundo",
+                        executablePath: "",
+                        workingDirectory: "",
+                        args: [],
+                      })
+                    }
+                  >
+                    <Plus size={15} /> Adicionar mundo
+                  </Button>
+                </div>
+                <div className="form-grid">
+                  <label className="field-label">
+                    Nome do primeiro mundo
+                    <input {...form.register("profiles.0.name")} />
+                  </label>
+                  <label className="field-label">
+                    Diretório exato do save
+                    <input {...form.register("profiles.0.saveDirectory")} />
+                    <small>Obrigatório para criar backup deste mundo.</small>
+                  </label>
+                </div>
+                {profileFields.fields.slice(1).map((profile, offset) => {
+                  const index = offset + 1;
+                  return (
+                    <div className="profile-editor-card" key={profile.id}>
+                      <div className="profile-editor-head">
+                        <strong>Mundo {index + 1}</strong>
+                        <button
+                          className="icon-button danger-quiet"
+                          type="button"
+                          aria-label={`Remover ${profile.name}`}
+                          onClick={() => profileFields.remove(index)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                      <div className="form-grid">
+                        <label className="field-label">
+                          Nome do mundo
+                          <input {...form.register(`profiles.${index}.name`)} />
+                        </label>
+                        <label className="field-label">
+                          Arquivo de inicialização
+                          <input {...form.register(`profiles.${index}.executablePath`)} />
+                        </label>
+                        <label className="field-label">
+                          Diretório de trabalho
+                          <input {...form.register(`profiles.${index}.workingDirectory`)} />
+                        </label>
+                        <label className="field-label">
+                          Diretório exato do save
+                          <input {...form.register(`profiles.${index}.saveDirectory`)} />
+                          <small>Obrigatório para criar backup deste mundo.</small>
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
               {currentAdapter === "enshrouded" && (
                 <div className="form-grid">
@@ -679,15 +1093,30 @@ function App() {
     discord: Overview["discord"];
   }>();
   const [logs, setLogs] = useState<Awaited<ReturnType<typeof api.logs>>>();
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationsHasMore, setNotificationsHasMore] = useState(false);
+  const [backupState, setBackupState] = useState<Awaited<ReturnType<typeof api.backups>>>({
+    backups: [],
+    progress: [],
+  });
+  const [backupServerId, setBackupServerId] = useState<string>();
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [backupError, setBackupError] = useState<string>();
   const [page, setPage] = useState<Page>("overview");
   const [formServer, setFormServer] = useState<ServerItem | null | undefined>();
   const [toast, setToast] = useState<{ message: string; error?: boolean }>();
+  const [notificationToasts, setNotificationToasts] = useState<{ id: number; title: string; message: string }[]>([]);
+  const seenNotificationIds = useRef(new Set<number>());
   const [busyId, setBusyId] = useState<string>();
   const [theme, setTheme] = useState<"dark" | "light">(
     (localStorage.getItem("serverdock-theme") as "dark" | "light") ?? "dark",
   );
   const [mobileNav, setMobileNav] = useState(false);
-  const [players, setPlayers] = useState<{ name: string; value: string }>();
+  const [players, setPlayers] = useState<{
+    name: string;
+    result: { players: string[] | null; supported: boolean };
+  }>();
   const [rootInput, setRootInput] = useState("");
 
   useEffect(() => {
@@ -696,14 +1125,16 @@ function App() {
   }, [theme]);
 
   const refresh = useCallback(async () => {
-    const [nextOverview, nextSettings, nextLogs] = await Promise.all([
+    const [nextOverview, nextSettings, nextLogs, nextBackups] = await Promise.all([
       api.getOverview(),
       api.getSettings(),
       api.logs(),
+      api.backups(),
     ]);
     setOverview(nextOverview);
     setSettings(nextSettings);
     setLogs(nextLogs);
+    setBackupState(nextBackups);
   }, []);
 
   useEffect(() => {
@@ -721,6 +1152,92 @@ function App() {
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [authenticated, formServer, refresh]);
+  useEffect(() => {
+    if (!authenticated || formServer !== undefined) return;
+    const timer = window.setInterval(() => {
+      void api
+        .operationProgress()
+        .then(({ progress }) => {
+          setBackupState((current) => ({ ...current, progress }));
+        })
+        .catch(() => undefined);
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, formServer]);
+  useEffect(() => {
+    if (!authenticated) return;
+    const openedAt = Date.now();
+    const pollNotifications = async (initial: boolean) => {
+      const result = await api.notifications();
+      const unseen = result.notifications.filter((item) => !seenNotificationIds.current.has(item.id));
+      for (const item of result.notifications) seenNotificationIds.current.add(item.id);
+      const arrivals = unseen.filter(
+        (item) =>
+          item.source === "discord" &&
+          (!initial || Date.parse(item.createdAt) >= openedAt) &&
+          (["start", "stop", "restart", "Criar backup", "Restaurar backup", "Consultar jogadores"].some((action) =>
+            item.action.toLowerCase().includes(action.toLowerCase()),
+          ) ||
+            item.action.startsWith("Permiss\u00e3o negada")),
+      );
+      if (arrivals.length) {
+        setNotificationToasts((current) =>
+          [
+            ...current,
+            ...arrivals.map((item) => ({
+              id: item.id,
+              title: item.action.startsWith("Permiss\u00e3o negada")
+                ? "Pedido Discord recusado"
+                : "Novo pedido no Discord",
+              message: `${item.action === "start" ? "Iniciar servidor" : item.action === "stop" ? "Desligar servidor" : item.action === "restart" ? "Reiniciar servidor" : item.action} \u00b7 ${item.serverName}${item.profileName ? ` / ${item.profileName}` : ""} \u00b7 ${item.actor}`,
+            })),
+          ].slice(-4),
+        );
+        for (const item of arrivals) {
+          window.setTimeout(
+            () => setNotificationToasts((current) => current.filter((toastItem) => toastItem.id !== item.id)),
+            7000,
+          );
+        }
+      }
+      setNotifications((current) => {
+        const freshIds = new Set(result.notifications.map((item) => item.id));
+        return [...result.notifications, ...current.filter((item) => !freshIds.has(item.id))];
+      });
+      setUnreadNotifications(result.unreadCount);
+      setNotificationsHasMore(result.hasMore);
+    };
+    void pollNotifications(true).catch(() => undefined);
+    const timer = window.setInterval(() => {
+      void pollNotifications(false).catch(() => undefined);
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [authenticated]);
+
+  const markNotificationRead = async (id: number) => {
+    const result = await api.markNotificationRead(id);
+    setUnreadNotifications(result.unreadCount);
+    setNotifications((current) =>
+      current.map((item) => (item.id === id ? { ...item, readAt: new Date().toISOString() } : item)),
+    );
+  };
+
+  const markAllNotificationsRead = async () => {
+    const result = await api.markAllNotificationsRead();
+    setUnreadNotifications(result.unreadCount);
+    setNotifications((current) =>
+      current.map((item) => ({ ...item, readAt: item.readAt ?? new Date().toISOString() })),
+    );
+  };
+
+  const loadMoreNotifications = async () => {
+    const oldestId = notifications.at(-1)?.id;
+    if (!oldestId) return;
+    const result = await api.notifications(oldestId);
+    setNotifications((current) => [...current, ...result.notifications]);
+    setNotificationsHasMore(result.hasMore);
+    setUnreadNotifications(result.unreadCount);
+  };
 
   const showToast = (error: unknown, isError = false) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -732,18 +1249,110 @@ function App() {
     setAuthenticated(true);
     await refresh();
   };
-  const doAction = async (id: string, action: "start" | "stop" | "restart") => {
+  const doAction = async (id: string, action: "start" | "stop" | "restart", profileId?: string) => {
     const actionName = { start: "iniciar", stop: "encerrar", restart: "reiniciar" }[action];
     if (action !== "start" && !window.confirm(`Confirmar ${actionName} o servidor ${id}?`)) return;
     setBusyId(id);
     try {
-      await api.serverAction(id, action);
+      await api.serverAction(id, action, profileId);
       await refresh();
       showToast(`Ação de ${actionName} solicitada.`);
+    } catch (error) {
+      if (action === "start" && error instanceof ApiError && error.operationProgress) {
+        setBackupState((current) => ({
+          ...current,
+          progress: [...current.progress.filter((item) => item.serverId !== id), error.operationProgress!],
+        }));
+      }
+      showToast(error, true);
+    } finally {
+      setBusyId(undefined);
+    }
+  };
+  const doBackup = async (server: ServerItem, profileId: string) => {
+    setBusyId(server.id);
+    const poll = window.setInterval(() => {
+      void api
+        .serverBackups(server.id)
+        .then(setBackupState)
+        .catch(() => undefined);
+    }, 900);
+    try {
+      await api.createBackup(server.id, profileId);
+      setBackupState(await api.serverBackups(server.id));
+      await refresh();
+      showToast("Backup criado.");
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      window.clearInterval(poll);
+      setBusyId(undefined);
+    }
+  };
+  const saveBackupPolicy = async (
+    server: ServerItem,
+    profileId: string,
+    policy: { maxBackups: number; intervalHours: number },
+  ) => {
+    setBusyId(server.id);
+    try {
+      await api.setBackupPolicy(server.id, profileId, policy);
+      setBackupState(await api.serverBackups(server.id));
+      showToast("Política de backup salva.");
     } catch (error) {
       showToast(error, true);
     } finally {
       setBusyId(undefined);
+    }
+  };
+  const resetBackupCooldown = async (server: ServerItem, profileId: string) => {
+    setBusyId(server.id);
+    try {
+      await api.resetBackupCooldown(server.id, profileId);
+      setBackupState(await api.serverBackups(server.id));
+      showToast("Um backup imediato foi liberado para este mundo.");
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      setBusyId(undefined);
+    }
+  };
+  const doRestore = async (server: ServerItem, backup: BackupSummary) => {
+    if (
+      !window.confirm(
+        `Restaurar ${backup.profileName} para a cópia de ${new Date(backup.createdAt).toLocaleString("pt-BR")}? O save atual será guardado automaticamente como cópia de segurança.`,
+      )
+    )
+      return;
+    setBusyId(server.id);
+    const poll = window.setInterval(() => {
+      void api
+        .serverBackups(server.id)
+        .then(setBackupState)
+        .catch(() => undefined);
+    }, 900);
+    try {
+      const result = await api.restoreBackup(server.id, backup.id);
+      setBackupState(await api.serverBackups(server.id));
+      await refresh();
+      showToast(result.warning ?? "Mundo restaurado; uma cópia do save anterior foi preservada.");
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      window.clearInterval(poll);
+      setBusyId(undefined);
+    }
+  };
+  const openBackupManager = async (server: ServerItem) => {
+    setBackupServerId(server.id);
+    setBackupLoading(true);
+    setBackupError(undefined);
+    try {
+      setBackupState(await api.serverBackups(server.id));
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBackupLoading(false);
     }
   };
   const removeServer = async (server: ServerItem) => {
@@ -771,15 +1380,7 @@ function App() {
   const viewPlayers = async (server: ServerItem) => {
     try {
       const result = await api.players(server.id);
-      setPlayers({
-        name: server.name,
-        value:
-          result.players === null
-            ? "Consulta indisponível. Falha não será interpretada como zero jogadores."
-            : result.players.length
-              ? result.players.join("\n")
-              : "Nenhum jogador conectado.",
-      });
+      setPlayers({ name: server.name, result });
     } catch (error) {
       showToast(error, true);
     }
@@ -814,7 +1415,7 @@ function App() {
       <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-mark">
-            <Server size={20} />
+            <img src="/nexhost-mark.png" alt="" aria-hidden="true" />
           </div>
           <div>
             <strong>NexHost</strong>
@@ -841,6 +1442,7 @@ function App() {
               <item.icon size={17} />
               <span>{item.label}</span>
               {item.id === "servers" && <b>{servers.length}</b>}
+              {item.id === "notifications" && unreadNotifications > 0 && <b>{unreadNotifications}</b>}
             </button>
           ))}
         </nav>
@@ -977,11 +1579,13 @@ function App() {
                         key={server.id}
                         server={server}
                         busy={busyId === server.id}
-                        onAction={(id, action) => void doAction(id, action)}
+                        onAction={(id, action, profileId) => void doAction(id, action, profileId)}
                         onEdit={(value) => setFormServer(value)}
                         onRemove={(value) => void removeServer(value)}
                         onPlayers={(value) => void viewPlayers(value)}
                         onMaintenance={(value) => void maintenance(value)}
+                        progress={backupState.progress.find((item) => item.serverId === server.id)}
+                        onManageBackups={(value) => void openBackupManager(value)}
                       />
                     ))}
                   </div>
@@ -1071,11 +1675,13 @@ function App() {
                       key={server.id}
                       server={server}
                       busy={busyId === server.id}
-                      onAction={(id, action) => void doAction(id, action)}
+                      onAction={(id, action, profileId) => void doAction(id, action, profileId)}
                       onEdit={(value) => setFormServer(value)}
                       onRemove={(value) => void removeServer(value)}
                       onPlayers={(value) => void viewPlayers(value)}
                       onMaintenance={(value) => void maintenance(value)}
+                      progress={backupState.progress.find((item) => item.serverId === server.id)}
+                      onManageBackups={(value) => void openBackupManager(value)}
                     />
                   ))}
                 </div>
@@ -1233,6 +1839,104 @@ function App() {
             </>
           )}
 
+          {page === "notifications" && (
+            <>
+              <div className="page-intro">
+                <div>
+                  <p className="eyebrow">ATIVIDADE RECENTE</p>
+                  <h2>Notificações</h2>
+                  <p className="muted">Pedidos, resultados e alertas operacionais dos últimos 90 dias.</p>
+                </div>
+                <div className="row-actions">
+                  <Button
+                    onClick={() =>
+                      void api
+                        .notifications()
+                        .then((result) => {
+                          setNotifications(result.notifications);
+                          setUnreadNotifications(result.unreadCount);
+                          setNotificationsHasMore(result.hasMore);
+                        })
+                        .catch((error) => showToast(error, true))
+                    }
+                  >
+                    <RefreshCw size={15} /> Atualizar
+                  </Button>
+                  <Button
+                    disabled={unreadNotifications === 0}
+                    onClick={() => void markAllNotificationsRead().catch((error) => showToast(error, true))}
+                  >
+                    <Check size={15} /> Marcar todas como lidas
+                  </Button>
+                </div>
+              </div>
+              <section className="surface-card table-card">
+                <div className="section-head compact">
+                  <div>
+                    <h2>{unreadNotifications} não lidas</h2>
+                    <p>Atualização automática a cada 5 segundos · retenção de 90 dias</p>
+                  </div>
+                  <Bell size={18} className="muted-icon" />
+                </div>
+                <div className="notification-list">
+                  {notifications.map((item) => (
+                    <article
+                      className={`notification-item ${item.readAt ? "notification-read" : "notification-unread"}`}
+                      key={item.id}
+                    >
+                      <div className="notification-heading">
+                        <span className={`notification-status notification-${item.status}`}>
+                          {item.status === "pending"
+                            ? "Em andamento"
+                            : item.status === "success"
+                              ? "Concluída"
+                              : item.status === "failed"
+                                ? "Falhou"
+                                : item.status === "unconfirmed"
+                                  ? "Não confirmada"
+                                  : item.status === "warning"
+                                    ? "Atenção"
+                                    : "Informação"}
+                        </span>
+                        <strong>{item.action}</strong>
+                        <time>{new Date(item.createdAt).toLocaleString("pt-BR")}</time>
+                      </div>
+                      <p>{item.message}</p>
+                      <div className="notification-meta">
+                        <span>
+                          {item.serverName}
+                          {item.profileName ? ` · ${item.profileName}` : ""}
+                        </span>
+                        <span>
+                          {item.source === "web" ? "Web" : item.source === "discord" ? "Discord" : "Sistema"} ·{" "}
+                          {item.actor}
+                        </span>
+                        {item.updatedAt !== item.createdAt && (
+                          <span>Atualizada {new Date(item.updatedAt).toLocaleTimeString("pt-BR")}</span>
+                        )}
+                      </div>
+                      {!item.readAt && (
+                        <Button
+                          onClick={() => void markNotificationRead(item.id).catch((error) => showToast(error, true))}
+                        >
+                          Marcar como lida
+                        </Button>
+                      )}
+                    </article>
+                  ))}
+                  {notifications.length === 0 && <p className="empty-inline">Nenhuma notificação registrada.</p>}
+                </div>
+                {notificationsHasMore && (
+                  <div className="modal-actions">
+                    <Button onClick={() => void loadMoreNotifications().catch((error) => showToast(error, true))}>
+                      Carregar notifica??es anteriores
+                    </Button>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
           {page === "logs" && (
             <>
               <div className="page-intro">
@@ -1350,22 +2054,90 @@ function App() {
           <section className="players-modal" role="dialog" aria-modal="true">
             <div className="modal-head">
               <div>
-                <p className="eyebrow">STATUS DO JOGO</p>
+                <p className="eyebrow">JOGADORES ONLINE</p>
                 <h2>{players.name}</h2>
               </div>
               <button className="icon-button" onClick={() => setPlayers(undefined)}>
                 <X size={19} />
               </button>
             </div>
-            <pre>{players.value}</pre>
+            {!players.result.supported ? (
+              <p className="players-message">Este adaptador não oferece consulta de nomes de jogadores.</p>
+            ) : players.result.players === null ? (
+              <p className="players-message">
+                Não foi possível consultar os jogadores agora. Isso não significa que o servidor esteja vazio.
+              </p>
+            ) : (
+              <>
+                <p className="players-count">
+                  {players.result.players.length} jogador{players.result.players.length === 1 ? "" : "es"} conectado
+                  {players.result.players.length === 1 ? "" : "s"}
+                </p>
+                {players.result.players.length > 0 ? (
+                  <ol className="players-list">
+                    {players.result.players.map((name, index) => (
+                      <li key={`${index}-${name}`}>{name}</li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="players-message">Nenhum jogador conectado.</p>
+                )}
+              </>
+            )}
             <Button onClick={() => setPlayers(undefined)}>Fechar</Button>
           </section>
         </div>
       )}
+      {backupServerId &&
+        (() => {
+          const server = servers.find((item) => item.id === backupServerId);
+          return server ? (
+            <BackupManagerModal
+              server={server}
+              backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
+              progress={backupState.progress.find((item) => item.serverId === server.id)}
+              policies={
+                backupState.policies?.filter((policy) =>
+                  server.profiles.some((profile) => profile.id === policy.profileId),
+                ) ?? []
+              }
+              busy={busyId === server.id}
+              loading={backupLoading}
+              error={backupError}
+              onClose={() => setBackupServerId(undefined)}
+              onCreate={(profileId) => void doBackup(server, profileId)}
+              onRestore={(backup) => void doRestore(server, backup)}
+              onSavePolicy={(profileId, policy) => void saveBackupPolicy(server, profileId, policy)}
+              onResetCooldown={(profileId) => void resetBackupCooldown(server, profileId)}
+            />
+          ) : null;
+        })()}
       {toast && (
         <div className={`toast ${toast.error ? "toast-error" : ""}`}>
           <span>{toast.error ? <X size={16} /> : <Check size={16} />}</span>
           {toast.message}
+        </div>
+      )}
+      {notificationToasts.length > 0 && (
+        <div className="notification-toast-stack" aria-live="polite" aria-relevant="additions">
+          {notificationToasts.map((item) => (
+            <div className="notification-toast" key={item.id}>
+              <Bell size={18} />
+              <div>
+                <strong>{item.title}</strong>
+                <span>{item.message}</span>
+              </div>
+              <button
+                className="icon-button"
+                aria-label="Fechar notificação"
+                onClick={() =>
+                  setNotificationToasts((current) => current.filter((toastItem) => toastItem.id !== item.id))
+                }
+              >
+                <X size={16} />
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>

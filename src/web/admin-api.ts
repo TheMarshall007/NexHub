@@ -14,7 +14,9 @@ import { normalizeUserPath } from "../security/paths.js";
 import { ProcessManager } from "../services/process-manager.js";
 import type { ServerStartAssessment } from "../services/process-manager.js";
 import { ServerService } from "../services/server-service.js";
-import { initializeWebToken, loadWebAuth } from "./auth.js";
+import { BackupService } from "../services/backup-service.js";
+import { NotificationService } from "../services/notification-service.js";
+import { loadWebAuth } from "./auth.js";
 import { z } from "zod";
 
 declare module "@fastify/secure-session" {
@@ -29,6 +31,8 @@ export interface AdminApiOptions {
   repository: ServerRepository;
   service: ServerService;
   processManager: ProcessManager;
+  backupService: BackupService;
+  notificationService?: NotificationService;
   dataDir?: string;
   port?: number;
   adminToken?: string;
@@ -57,8 +61,11 @@ function loopback(remoteAddress: string | undefined): boolean {
 }
 
 function serverView(server: ServerRecord, options: AdminApiOptions, startAssessment?: ServerStartAssessment) {
+  const activeProfileId = options.repository.getManagedProcess(server.id)?.profileId ?? null;
   return {
     ...server,
+    activeProfileId,
+    activeProfileName: server.profiles.find((profile) => profile.id === activeProfileId)?.name ?? null,
     createdAt: server.createdAt,
     updatedAt: server.updatedAt,
     hasRcon: Boolean(server.rconPort && server.rconPasswordEnv),
@@ -112,6 +119,12 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     trustProxy: false,
     bodyLimit: 128 * 1024,
     routerOptions: { maxParamLength: 100 },
+  });
+  const notificationService =
+    options.notificationService ??
+    new NotificationService(options.repository, options.backupService, options.processManager);
+  app.addHook("onClose", async () => {
+    if (!options.notificationService) notificationService.close();
   });
   let sessionGeneration = 0;
 
@@ -256,7 +269,9 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     if (!input.success)
       return invalid(reply, input.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "));
     try {
-      const server = await options.service.update(id, input.data);
+      const server = await options.processManager.withOfflineServerLock(id, () =>
+        options.service.update(id, input.data),
+      );
       options.repository.audit("web.server.updated", id, "local-web", { adapter: server.adapter });
       return { server: serverView(options.repository.get(id)!, options) };
     } catch (error) {
@@ -269,9 +284,11 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
     const server = options.repository.get(id);
     if (!server) return invalid(reply, "Server not found.", 404);
-    if (server.state !== "OFFLINE" || options.processManager.isManaged(id))
-      return invalid(reply, "Stop and reconcile the server before removing its registration.", 409);
-    options.service.remove(id);
+    try {
+      await options.processManager.withOfflineServerLock(id, async () => options.service.remove(id));
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Server removal failed.", 409);
+    }
     options.repository.audit("web.server.removed", id, "local-web");
     return reply.code(204).send();
   });
@@ -280,8 +297,96 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     const id = (request.params as { id: string }).id;
     const server = options.repository.get(id);
     if (!server) return invalid(reply, "Server not found.", 404);
-    const players = await options.processManager.getPlayers(server);
-    return { players, supported: options.processManager.supportsShutdown(server) };
+    const supported = options.processManager.supportsPlayerList(server);
+    const players = supported ? await options.processManager.getPlayers(server) : null;
+    return { players, supported };
+  });
+
+  app.get("/api/backups", { preHandler: adminPreHandler }, async () => ({
+    backups: options.repository.list().flatMap((server) => options.backupService.list(server.id)),
+    progress: options.backupService.listProgress(),
+    policies: options.repository.list().flatMap((server) => options.backupService.listProfileStates(server.id)),
+  }));
+
+  app.get("/api/operations/progress", { preHandler: adminPreHandler }, async () => ({
+    progress: options.backupService.listProgress(),
+  }));
+
+  app.get("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    if (!options.repository.get(id)) return invalid(reply, "Server not found.", 404);
+    return {
+      backups: options.backupService.list(id),
+      progress: options.backupService.listProgress().filter((item) => item.serverId === id),
+      policies: options.backupService.listProfileStates(id),
+    };
+  });
+
+  app.put("/api/servers/:id/backups/policies/:profileId", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, profileId } = request.params as { id: string; profileId: string };
+    const body = z
+      .object({ maxBackups: z.number().int().min(2).max(50), intervalHours: z.number().int().min(0).max(168) })
+      .safeParse(request.body);
+    if (!serverId.test(id) || !/^[a-z0-9][a-z0-9_-]{1,79}$/.test(profileId))
+      return invalid(reply, "Identificador inválido.");
+    const server = options.repository.get(id);
+    if (!server) return invalid(reply, "Servidor não encontrado.", 404);
+    if (!server.profiles.some((profile) => profile.id === profileId))
+      return invalid(reply, "Mundo não encontrado neste servidor.", 404);
+    if (!body.success) return invalid(reply, "Política de backup inválida.");
+    try {
+      return { policy: options.backupService.setPolicy(profileId, body.data) };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Não foi possível salvar a política.", 400);
+    }
+  });
+
+  app.post(
+    "/api/servers/:id/backups/policies/:profileId/reset-cooldown",
+    { preHandler: adminPreHandler },
+    async (request, reply) => {
+      const { id, profileId } = request.params as { id: string; profileId: string };
+      if (!serverId.test(id) || !/^[a-z0-9][a-z0-9_-]{1,79}$/.test(profileId))
+        return invalid(reply, "Identificador inválido.");
+      const server = options.repository.get(id);
+      if (!server) return invalid(reply, "Servidor não encontrado.", 404);
+      if (!server.profiles.some((profile) => profile.id === profileId))
+        return invalid(reply, "Mundo não encontrado neste servidor.", 404);
+      return { policy: options.backupService.grantCooldownBypass(profileId) };
+    },
+  );
+
+  app.post("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    const body = z.object({ profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/) }).safeParse(request.body);
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    if (!body.success) return invalid(reply, "Mundo inválido.");
+    try {
+      const result = await options.processManager.withOfflineServerLock(id, () =>
+        options.backupService.create(id, body.data.profileId, "local-web"),
+      );
+      return reply.code(201).send({
+        backup: options.backupService.list(id).find((item) => item.id === result.backup.id),
+        removedOlderBackups: result.removedOlderBackups,
+        warning: result.retentionWarning,
+      });
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Backup falhou.", 409);
+    }
+  });
+
+  app.post("/api/servers/:id/backups/:backupId/restore", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, backupId } = request.params as { id: string; backupId: string };
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    try {
+      const result = await options.processManager.withOfflineServerLock(id, () =>
+        options.backupService.restore(id, backupId, "local-web"),
+      );
+      return { backup: result.backup, safetyBackup: result.safetyBackup, warning: result.warning };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Restauração falhou.", 409);
+    }
   });
 
   for (const action of ["start", "stop", "restart"] as const) {
@@ -289,12 +394,50 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
       const id = (request.params as { id: string }).id;
       const server = options.repository.get(id);
       if (!server) return invalid(reply, "Server not found.", 404);
+      const body =
+        action === "start"
+          ? z
+              .object({
+                profileId: z
+                  .string()
+                  .regex(/^[a-z0-9][a-z0-9_-]{1,79}$/)
+                  .optional(),
+              })
+              .safeParse(request.body ?? {})
+          : undefined;
+      if (body && !body.success) return invalid(reply, "Perfil de mundo inválido.");
+      const requestedProfile = body?.success
+        ? server.profiles.find((profile) => profile.id === body.data.profileId)
+        : undefined;
+      const operationId = notificationService.begin(server, action, "web", "local-web", requestedProfile?.name);
       try {
-        if (action === "start") await options.processManager.start(server, "local-web");
-        else if (action === "stop") await options.processManager.stop(server, "local-web");
+        if (action === "start") {
+          await options.processManager.start(server, "local-web", body!.success ? body!.data.profileId : undefined);
+        } else if (action === "stop") await options.processManager.stop(server, "local-web");
         else await options.processManager.restart(server, "local-web");
+        const finalState = options.repository.get(id)?.state;
+        const success = action === "stop" ? finalState === "OFFLINE" : finalState === "ONLINE";
+        notificationService.finish(
+          operationId,
+          success ? "success" : "unconfirmed",
+          success
+            ? `${action} confirmado: ${finalState}.`
+            : `Estado atual ${finalState ?? "desconhecido"}; conclusão não confirmada.`,
+        );
         return { server: serverView(options.repository.get(id)!, options) };
       } catch (error) {
+        notificationService.finish(
+          operationId,
+          "failed",
+          error instanceof Error ? error.message : "Operação do servidor falhou.",
+        );
+        const activeOperation = action === "start" ? options.backupService.getProgress(id) : undefined;
+        if (activeOperation) {
+          return reply.code(409).send({
+            error: error instanceof Error ? error.message : "Início bloqueado por uma operação em andamento.",
+            operationProgress: activeOperation,
+          });
+        }
         return invalid(reply, error instanceof Error ? error.message : "Server operation failed.", 409);
       }
     });
@@ -322,6 +465,30 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     const limit = Number((request.query as { limit?: string }).limit ?? 100);
     return { audit: options.repository.listAudit(limit), sessions: options.repository.listSessions(limit) };
   });
+  app.get("/api/notifications", { preHandler: adminPreHandler }, async (request) => {
+    const query = request.query as { limit?: string; before?: string };
+    const limit = Math.max(1, Math.min(100, Number(query.limit ?? 50) || 50));
+    const beforeValue = query.before ? Number(query.before) : undefined;
+    const notifications = options.repository.listNotifications(
+      limit,
+      Number.isSafeInteger(beforeValue) ? beforeValue : undefined,
+    );
+    return {
+      notifications,
+      unreadCount: options.repository.countUnreadNotifications(),
+      hasMore: notifications.length === limit,
+    };
+  });
+  app.patch("/api/notifications/:id/read", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = Number((request.params as { id: string }).id);
+    if (!Number.isSafeInteger(id) || id < 1) return invalid(reply, "Identificador de notificação inválido.");
+    if (!options.repository.markNotificationRead(id)) return invalid(reply, "Notificação não encontrada.", 404);
+    return { unreadCount: options.repository.countUnreadNotifications() };
+  });
+  app.post("/api/notifications/read-all", { preHandler: adminPreHandler }, async () => ({
+    markedRead: options.repository.markAllNotificationsRead(),
+    unreadCount: options.repository.countUnreadNotifications(),
+  }));
   app.get(
     "/api/discord",
     { preHandler: adminPreHandler },
@@ -403,10 +570,13 @@ const loginFailures = new Map<string, { failures: number; windowStarted: number;
 
 export async function startAdminApi(options: AdminApiOptions): Promise<FastifyInstance> {
   const dataDir = options.dataDir ?? config.dataDir;
-  const initialToken = await initializeWebToken(dataDir);
-  if (initialToken) {
-    console.log("NexHost local admin token (shown once; save it securely):");
-    console.log(initialToken);
+  try {
+    await access(path.join(dataDir, "web-admin-auth.json"));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new Error("Token local não configurado. Execute npm.cmd run setup antes de iniciar o NexHost.");
+    }
+    throw error;
   }
   const app = await buildAdminApi(options);
   await app.listen({ host: "127.0.0.1", port: options.port ?? config.webAdminPort });

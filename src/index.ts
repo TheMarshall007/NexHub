@@ -3,9 +3,12 @@ import path from "node:path";
 import { openDatabase, migrateDatabase } from "./db/database.js";
 import { ServerRepository } from "./db/server-repository.js";
 import { ProcessManager } from "./services/process-manager.js";
+import { BackupService } from "./services/backup-service.js";
+import { NotificationService } from "./services/notification-service.js";
 import { createBot } from "./discord/bot.js";
 import { config } from "./config.js";
 import { logger } from "./logging/logger.js";
+import { prepareServerLogFolder } from "./logging/server-logs.js";
 import { ServerService } from "./services/server-service.js";
 import { startAdminApi } from "./web/admin-api.js";
 import type { Client } from "discord.js";
@@ -33,7 +36,7 @@ async function acquireInstanceLock(): Promise<() => Promise<void>> {
       oldPid = await readLockPid();
     } catch {
       throw new Error(
-        "O arquivo de instância do NexHost não pôde ser validado. Confira data/serverdock.pid manualmente.",
+        `O arquivo de instância do NexHost não pôde ser validado. Confira ${path.join(config.dataDir, "serverdock.pid")} manualmente.`,
       );
     }
     const isAlive = (pid: number) => {
@@ -85,13 +88,27 @@ async function main(): Promise<void> {
   let releaseLock: (() => Promise<void>) | undefined;
   let client: Client | undefined;
   let adminApi: FastifyInstance | undefined;
+  let notificationService: NotificationService | undefined;
   try {
     releaseLock = await acquireInstanceLock();
     const repository = new ServerRepository(database);
+    for (const server of repository.list()) {
+      try {
+        prepareServerLogFolder(server);
+      } catch (error) {
+        logger.warn({ serverId: server.id, err: error }, "Falha ao preparar pasta de logs do servidor");
+      }
+    }
     repository.markUnknownAfterRestart();
     const roots = () => repository.getSetting<string[]>("allowedServerRoots") ?? config.allowedServerRoots;
     const service = new ServerService(repository, roots);
     const processManager = new ProcessManager(repository);
+    const backupService = new BackupService(repository, {
+      dataDirectory: config.dataDir,
+      allowedRoots: roots,
+    });
+    notificationService = new NotificationService(repository, backupService, processManager);
+    notificationService.reconcilePending();
     await processManager.reconcilePersistedProcesses();
     processManager.startProcessMonitoring();
 
@@ -100,6 +117,8 @@ async function main(): Promise<void> {
         repository,
         service,
         processManager,
+        backupService,
+        notificationService,
         discordStatus: () => ({
           configured: Boolean(config.discordToken && config.guildId),
           connected: client?.isReady() ?? false,
@@ -109,7 +128,7 @@ async function main(): Promise<void> {
     }
 
     if (config.discordToken && config.guildId) {
-      client = createBot(repository, processManager);
+      client = createBot(repository, processManager, backupService, notificationService);
       try {
         await client.login(config.discordToken);
       } catch {
@@ -122,6 +141,7 @@ async function main(): Promise<void> {
     }
   } catch (error) {
     client?.destroy();
+    notificationService?.close();
     if (adminApi) await adminApi.close();
     database.close();
     await releaseLock?.();
@@ -134,6 +154,7 @@ async function main(): Promise<void> {
     closing = true;
     logger.info("Stopping NexHost");
     client?.destroy();
+    notificationService?.close();
     if (adminApi) await adminApi.close();
     database.close();
     await releaseLock?.();

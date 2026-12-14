@@ -5,7 +5,12 @@ Set-Location -LiteralPath $ProjectRoot
 
 $EntryPoint = Join-Path $ProjectRoot 'dist\index.js'
 $StartScript = Join-Path $PSScriptRoot 'start.ps1'
-$PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
+$dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
+. $dataDirectoryScript
+$DataDirectory = Get-NexHostDataDirectory -ProjectRoot $ProjectRoot
+$PidPath = Join-Path $DataDirectory 'serverdock.pid'
+$LogOrganizer = Join-Path $PSScriptRoot 'organize-logs.ps1'
+& $LogOrganizer -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory
 $Port = 3210
 $EnvPath = Join-Path $ProjectRoot '.env'
 
@@ -20,15 +25,62 @@ if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
     throw 'Node.js was not found. Install Node.js 24 LTS and try again.'
 }
 
-if (-not (Test-Path -LiteralPath $EntryPoint -PathType Leaf)) {
+$ControllerProcessAlreadyRunning = $false
+if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
+    try {
+        $SavedLock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
+        Get-Process -Id ([int]$SavedLock.pid) -ErrorAction Stop | Out-Null
+        $ControllerProcessAlreadyRunning = $true
+    }
+    catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        # Stale PID: the normal startup path will validate it before removing it.
+    }
+    catch {
+        throw "Saved process state could not be validated. Check $PidPath before starting."
+    }
+}
+
+$BuildInputRoots = @(
+    (Join-Path $ProjectRoot 'src'),
+    (Join-Path $ProjectRoot 'web\src')
+)
+$BuildInputs = @(
+    Get-ChildItem -Path $BuildInputRoots -Recurse -File -Include '*.ts', '*.tsx', '*.js', '*.jsx', '*.css', '*.html' -ErrorAction SilentlyContinue
+)
+$BuildMetadata = @('package.json', 'package-lock.json', 'tsconfig.json', 'web\tsconfig.json', 'web\vite.config.ts', 'web\index.html') |
+    ForEach-Object { Join-Path $ProjectRoot $_ } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    ForEach-Object { Get-Item -LiteralPath $_ }
+$BuildInputs += $BuildMetadata
+$BuildOutputs = @(
+    (Join-Path $ProjectRoot 'dist'),
+    (Join-Path $ProjectRoot 'web\dist')
+) |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+    ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File }
+
+$BuildRequired = -not (Test-Path -LiteralPath $EntryPoint -PathType Leaf) -or
+    -not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'web\dist\index.html') -PathType Leaf)
+if (-not $BuildRequired -and $BuildInputs.Count -gt 0 -and $BuildOutputs.Count -gt 0) {
+    $LatestInput = ($BuildInputs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+    $LatestOutput = ($BuildOutputs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+    $BuildRequired = $LatestInput -gt $LatestOutput
+}
+
+if ($BuildRequired) {
+    if ($ControllerProcessAlreadyRunning) {
+        Write-Warning 'The source is newer than the compiled build. This running NexHost must be closed and reopened to use the updated version.'
+    }
+    else {
     if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
         throw 'npm.cmd was not found. Reinstall Node.js 24 LTS.'
     }
 
-    Write-Host 'Building NexHost for the first time...'
+    Write-Host 'Source changes detected. Building NexHost...'
     & npm.cmd run build
     if ($LASTEXITCODE -ne 0) {
         throw "Build failed (exit code $LASTEXITCODE)."
+    }
     }
 }
 
@@ -44,7 +96,7 @@ if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
         # Stale PID: the official startup script validates and safely removes it.
     }
     catch {
-        throw 'Saved process state could not be validated. Check data\serverdock.pid before starting.'
+        throw "Saved process state could not be validated. Check $PidPath before starting."
     }
 }
 
@@ -88,19 +140,25 @@ if (-not $Ready) {
         }
     }
 
-    $LogDirectory = Join-Path $ProjectRoot 'data\logs'
-    $LatestErrorLog = Get-ChildItem -LiteralPath $LogDirectory -Filter 'serverdock-*.stderr.log' -File -ErrorAction SilentlyContinue |
+    $LogDirectory = Join-Path $DataDirectory 'logs\nexhost\controller'
+    $LatestErrorLog = Get-ChildItem -LiteralPath $LogDirectory -Filter 'controller-*.stderr.log' -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
+    if (-not $LatestErrorLog) {
+        $LegacyLogDirectory = Join-Path $ProjectRoot 'data\logs'
+        $LatestErrorLog = Get-ChildItem -LiteralPath $LegacyLogDirectory -Filter 'serverdock-*.stderr.log' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+    }
     if ($LatestErrorLog) {
         Write-Host "Recent NexHost startup errors ($($LatestErrorLog.FullName)):"
         Get-Content -LiteralPath $LatestErrorLog.FullName -Tail 40
     }
 
     if ($ProcessStillRunning) {
-        throw "NexHost process is still running, but the admin panel did not respond on 127.0.0.1:$Port. Review data\logs and .env."
+        throw "NexHost process is still running, but the admin panel did not respond on 127.0.0.1:$Port. Review $LogDirectory and .env."
     }
-    throw 'NexHost exited before the admin panel became available. Review the startup output above and data\logs.'
+    throw "NexHost exited before the admin panel became available. Review the startup output above and $LogDirectory."
 }
 
 Start-Process "http://127.0.0.1:$Port/"

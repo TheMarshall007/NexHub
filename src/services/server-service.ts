@@ -26,6 +26,9 @@ export class ServerService {
     if (current.state !== "OFFLINE") {
       throw new Error("Só é possível editar um servidor offline ou em manutenção.");
     }
+    if (this.repository.getManagedProcess(id)) {
+      throw new Error("Reconcilie o processo ativo antes de editar perfis de inicialização.");
+    }
     const server = await this.validate({ ...(input as Record<string, unknown>), id });
     this.repository.update(server);
     this.repository.audit("server.updated", id, null, { adapter: server.adapter });
@@ -49,30 +52,58 @@ export class ServerService {
       ...(typeof record["logDirectory"] === "string"
         ? { logDirectory: normalizeUserPath(record["logDirectory"]) }
         : {}),
+      ...(Array.isArray(record["profiles"])
+        ? {
+            profiles: record["profiles"].map((profile) => {
+              if (typeof profile !== "object" || profile === null || Array.isArray(profile)) return profile;
+              const item = profile as Record<string, unknown>;
+              return {
+                ...item,
+                ...(typeof item["executablePath"] === "string"
+                  ? { executablePath: normalizeUserPath(item["executablePath"]) }
+                  : {}),
+                ...(typeof item["workingDirectory"] === "string"
+                  ? { workingDirectory: normalizeUserPath(item["workingDirectory"]) }
+                  : {}),
+                ...(typeof item["saveDirectory"] === "string"
+                  ? { saveDirectory: normalizeUserPath(item["saveDirectory"]) }
+                  : {}),
+              };
+            }),
+          }
+        : {}),
     };
     const candidate = serverConfigSchema.parse(normalized);
-    const executablePath = await this.validateExecutablePath(candidate.executablePath);
-    const workingDirectory = await this.validateWorkingDirectory(candidate.workingDirectory);
-    const saveDirectory = candidate.saveDirectory
-      ? await resolveAuthorizedPath(candidate.saveDirectory, this.allowedRoots, "directory")
-      : undefined;
+    const profiles = await Promise.all(
+      candidate.profiles.map(async (profile) => {
+        const executablePath = await this.validateExecutablePath(profile.executablePath);
+        const workingDirectory = await this.validateWorkingDirectory(profile.workingDirectory);
+        const saveDirectory = profile.saveDirectory
+          ? await resolveAuthorizedPath(profile.saveDirectory, this.allowedRoots, "directory")
+          : undefined;
+        const extension = path.extname(executablePath).toLowerCase();
+        if (![".exe", ".bat", ".cmd", ".ps1", ".jar"].includes(extension)) {
+          throw new Error("Formato de inicialização não suportado. Use .exe, .bat, .cmd, .ps1 ou .jar.");
+        }
+        if ([".bat", ".cmd", ".ps1"].includes(extension) && profile.args.length > 0) {
+          throw new Error(
+            "Por segurança, scripts precisam carregar seus próprios argumentos; argumentos externos não são aceitos.",
+          );
+        }
+        return {
+          ...profile,
+          executablePath,
+          workingDirectory,
+          ...(saveDirectory ? { saveDirectory } : {}),
+        };
+      }),
+    );
     const logDirectory = candidate.logDirectory
       ? await resolveAuthorizedPath(candidate.logDirectory, this.allowedRoots, "directory")
       : undefined;
-    const extension = path.extname(executablePath).toLowerCase();
-    if (![".exe", ".bat", ".cmd", ".ps1", ".jar"].includes(extension)) {
-      throw new Error("Formato de inicialização não suportado. Use .exe, .bat, .cmd, .ps1 ou .jar.");
-    }
-    if ([".bat", ".cmd", ".ps1"].includes(extension) && candidate.args.length > 0) {
-      throw new Error(
-        "Por segurança, scripts precisam carregar seus próprios argumentos; argumentos externos não são aceitos.",
-      );
-    }
     return serverConfigSchema.parse({
       ...candidate,
-      executablePath,
-      workingDirectory,
-      ...(saveDirectory ? { saveDirectory } : {}),
+      profiles,
       ...(logDirectory ? { logDirectory } : {}),
     });
   }
@@ -113,6 +144,9 @@ export class ServerService {
   }
 
   remove(id: string): boolean {
+    if (this.repository.hasBackups(id)) {
+      throw new Error("Este servidor ainda tem backups registrados; preserve os arquivos antes de remover o cadastro.");
+    }
     const removed = this.repository.remove(id);
     if (removed) this.repository.audit("server.removed", id, null);
     return removed;

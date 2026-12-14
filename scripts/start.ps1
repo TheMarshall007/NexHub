@@ -7,12 +7,17 @@ if (-not (Test-Path -LiteralPath $EntryPoint -PathType Leaf)) {
 }
 
 $NodePath = (Get-Command node.exe -ErrorAction Stop).Source
-$PidPath = Join-Path $ProjectRoot 'data\serverdock.pid'
-$LogDirectory = Join-Path $ProjectRoot 'data\logs'
+$dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
+. $dataDirectoryScript
+$DataDirectory = Get-NexHostDataDirectory -ProjectRoot $ProjectRoot
+$PidPath = Join-Path $DataDirectory 'serverdock.pid'
+$LogOrganizer = Join-Path $PSScriptRoot 'organize-logs.ps1'
+& $LogOrganizer -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory
+$LogDirectory = Join-Path $DataDirectory 'logs\nexhost\controller'
 New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
 $LogStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$StdoutPath = Join-Path $LogDirectory "serverdock-$LogStamp.stdout.log"
-$StderrPath = Join-Path $LogDirectory "serverdock-$LogStamp.stderr.log"
+$StdoutPath = Join-Path $LogDirectory "controller-$LogStamp.stdout.log"
+$StderrPath = Join-Path $LogDirectory "controller-$LogStamp.stderr.log"
 if (Test-Path -LiteralPath $PidPath) {
     try {
         $Lock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
@@ -24,7 +29,7 @@ if (Test-Path -LiteralPath $PidPath) {
     }
     catch {
         if ($_.Exception.Message -like 'NexHost já está em execução*') { throw }
-        throw 'O PID salvo não pôde ser validado. Confira data\serverdock.pid manualmente.'
+        throw "O PID salvo não pôde ser validado. Confira $PidPath manualmente."
     }
 }
 

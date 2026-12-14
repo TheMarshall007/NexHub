@@ -57,6 +57,18 @@ O painel administra cadastros, diretórios autorizados, manutenção, consulta d
 
 `WEB_ADMIN_ENABLED=false` desativa o painel. `WEB_ADMIN_PORT` muda a porta local (1024?65535; padr?o 3210). Fa?a `npm.cmd run setup` antes de registrar o aplicativo no Agendador do Windows, para criar e guardar o token em um terminal vis?vel.
 
+## Perfis de mundo e backups
+
+Enquanto um backup ou uma restauração está ativo, o painel atualiza o progresso a cada cinco segundos e bloqueia o início do servidor. No Discord, pedidos concorrentes de backup/restauração e tentativas de início recebem o progresso privado da operação ativa, atualizado ao vivo. A tentativa bloqueada não é enfileirada; é preciso tentar novamente quando a operação terminar. O painel e o Discord mostram etapa, percentual, arquivos, tempo decorrido e uma estimativa aproximada de tempo restante quando há pelo menos 30 segundos e 5% de progresso.
+
+Um cadastro pode conter até 16 perfis de mundo. Cada perfil armazena um nome, o launcher, a pasta de trabalho e o caminho exato do save. Cadastros antigos são migrados para um perfil padrão sem alterar os arquivos ou saves existentes. Se houver mais de um perfil, escolha o mundo no painel web ou no comando `/start`; o NexHost guarda o perfil ativo junto da sessão para retomar a identificação após reiniciar.
+
+Gerentes e administradores podem criar uma cópia local pelo comando Discord `/backup` ou pelo botão **Gerenciar backups** na página de servidores. A janela mostra o progresso e lista as cópias agrupadas por mundo, independentemente do mundo selecionado para iniciar. O servidor precisa estar confirmado como offline e sem processo gerenciado. O NexHost arquiva somente a pasta de save em `DATA_DIR/backups/servers/<servidor>/<perfil>`. Para cada mundo, a página permite configurar de 2 a 50 cópias e intervalo de 0 a 168 horas; o padrão permanece em 2 cópias e 6 horas, e intervalo 0 desativa a espera. Reduzir o limite não remove arquivos na hora: a retenção é aplicada depois de uma nova cópia validada. **Liberar backup imediato** concede uma única exceção ao intervalo; ela só é consumida se a cópia terminar com sucesso. O Discord atualiza a resposta privada durante a operação e `/backups` lista as cópias disponíveis. Os arquivos e caminhos locais não são enviados ao Discord nem expostos no painel.
+
+O botão **Restaurar** do painel e o comando Discord `/restore` oferecem a recuperação das cópias listadas. A restauração só é aceita com o servidor confirmado offline, valida integridade e caminhos do arquivo, extrai primeiro em uma pasta temporária e preserva automaticamente o save atual como cópia de segurança antes da substituição. Em falha na instalação, o NexHost tenta recolocar o save anterior e mantém a pasta de recuperação se não conseguir. O limite de duas cópias por mundo também se aplica às cópias de segurança automáticas; durante a restauração, a cópia escolhida e a cópia de segurança recém-criada ficam protegidas.
+
+Cada perfil precisa ter `saveDirectory` configurado para permitir backup. O caminho deve estar dentro de `ALLOWED_SERVER_ROOTS`; links simbólicos e saves vazios são recusados. O NexHost não inicia, para ou altera o servidor para criar o backup.
+
 ## Variáveis de ambiente
 
 | Variável                            | Uso                                                                                                        |
@@ -69,7 +81,7 @@ O painel administra cadastros, diretórios autorizados, manutenção, consulta d
 | `DISCORD_MANAGER_ROLE_IDS`          | Cargos administrativos para parar/reiniciar e comandos `/admin`.                                           |
 | `DISCORD_ADMIN_USER_IDS`            | IDs de usuários administradores.                                                                           |
 | `ALLOWED_SERVER_ROOTS`              | Raízes locais permitidas, separadas por `;` no Windows.                                                    |
-| `DATA_DIR`                          | Diretório de banco, PID e backups.                                                                         |
+| `DATA_DIR`                          | Diretório de banco, PID, backups e logs.                                                                   |
 | `HOST_MIN_FREE_MEMORY_MB`           | RAM mínima que deve continuar livre depois das reservas de inicialização e da estimativa do novo servidor. |
 | `HOST_MAX_SERVERS`                  | Limite de instâncias ativas/inicializando, de 1 a 24.                                                      |
 | `HOST_MIN_FREE_DISK_GB`             | Espaço livre mínimo no volume onde está o diretório de dados.                                              |
@@ -89,6 +101,8 @@ Antes de iniciar, o NexHost identifica processos pelas configurações cadastrad
 A avaliação de memória mostra RAM livre, memória estimada para a inicialização, reservas de outras inicializações e o mínimo que deve permanecer livre. O início é bloqueado quando o cálculo (`livre - reservas - estimativa`) fica abaixo desse mínimo, quando há conflito de porta, processo correspondente ou quando não é possível verificar processos/recursos com segurança.
 
 ## Processo do jogo separado do bot
+
+Project Zomboid e Enshrouded iniciados manualmente antes do NexHost podem ser adotados quando um único processo corresponde exatamente ao executável e à configuração cadastrada e a verificação específica do adaptador confirma disponibilidade (RCON autenticado para PZ; Steam A2S para Enshrouded). A adoção cria a sessão gerenciada persistente. Processos ambíguos ou sem confirmação confiável continuam bloqueados. Verificações de memória e portas impedem novas inicializações; não impedem assumir um processo já identificado e validado.
 
 Processos que não dependem de um canal stdin do NexHost são iniciados destacados no Windows. Fechar ou reiniciar o bot/painel não envia `save`, `quit` nem encerra esses processos. O NexHost grava PID e hash da configuração no SQLite; na próxima inicialização, reassocia somente após validar PID, comando e configuração. Se a identificação for ambígua ou indisponível, mantém o bloqueio contra inicialização duplicada.
 
@@ -123,17 +137,24 @@ Para habilitar RCON mais tarde, cada instância precisa de senha forte e exclusi
 
 As operações RCON implementadas usam `players`, `save` e `quit`. A lista só é considerada válida quando a resposta contém contagem reconhecível. Foram verificados em fixture local, não contra o servidor instalado. Consulte a ajuda do servidor após autorizar a configuração e antes de usar com o mundo real.
 
+## Consulta de jogadores
+
+Na web, use o botão de jogadores no cartão do servidor para consultar quantidade e nomes. No Discord, use `/players` ou selecione o servidor no painel persistente e escolha **Jogadores**. O Project Zomboid exige RCON autenticado configurado. Enshrouded obtém a quantidade via Steam A2S_PLAYER na porta UDP do jogo e complementa os nomes vazios com os eventos de jogadores do log ativo do servidor. Adaptadores sem suporte, falhas de consulta e lista vazia são apresentados separadamente; uma falha nunca aparece como zero jogadores. A consulta é sob demanda.
+
 ## Comandos Discord disponíveis
 
 - `/servers`, `/status`, `/players`, `/connect`, `/uptime`, `/host`
 - `/start`, `/stop`, `/restart` (stop/restart só funcionam com adaptador e processo gerenciado compatíveis)
+
+Ao iniciar pelo Discord, o NexHost confirma primeiro que recebeu a solicitação. Quando o adaptador identificar `ONLINE`, o bot atualiza a resposta privada; se a interação já tiver expirado, envia uma DM ao solicitante. Se o processo estiver `RUNNING` sem confirmação de disponibilidade, o bot informa que ainda está verificando e continua acompanhando. Após reiniciar, solicitações pendentes são reconciliadas com o estado local e podem receber atualização por DM. Nenhuma notificação de inicialização é enviada a canais públicos.
+
 - `/admin painel`, `/admin servidores`
 
 O painel salva ID de canal e mensagem no SQLite e edita a mensagem existente. Se ela for removida, o bot cria outra. Ele atualiza CPU/RAM/disco do host, estados, conexão e RAM estimada; não inventa lista de jogadores.
 
 ## Execução no Windows
 
-Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher usa o Windows PowerShell e WinForms já incluídos no Windows para manter o ícone NexHost na área de notificação, sem compilar ou executar um auxiliar .NET. Pelo menu da bandeja, você pode abrir o painel, desligar o controlador com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS e a configuração inicial (`npm.cmd run setup`). A saída das ações da bandeja fica em `data/logs/`.
+Para iniciar com dois cliques, abra **`Abrir NexHost.cmd`** na pasta do projeto. O launcher usa o Windows PowerShell e WinForms já incluídos no Windows para manter o ícone NexHost na área de notificação, sem compilar ou executar um auxiliar .NET. Ele recompila quando detecta fontes mais recentes que os arquivos de saída; se o controlador já estiver ativo, é necessário encerrá-lo pela bandeja e abri-lo novamente para carregar o build atualizado. Pelo menu da bandeja, você pode abrir o painel, desligar o controlador com confirmação (os servidores de jogos continuam ativos) ou sair da bandeja sem encerrar o NexHost. Requer Node.js 24 LTS e a configuração inicial (`npm.cmd run setup`). Os logs ficam separados por componente em `<DATA_DIR>/logs/` (por padrão, `data/logs/`); diagnósticos de cada servidor ficam em `<DATA_DIR>/logs/servers/<id-do-servidor>/nexhost/`.
 
 ```powershell
 npm.cmd run dev
@@ -186,7 +207,7 @@ O adaptador `enshrouded` inicia `enshrouded_server.exe` no diretório configurad
 
 Disponibilidade usa Steam A2S_INFO e os marcadores oficiais de log `HostOnline`/`Host_Online`. A2S_PLAYER usa o desafio padrão do protocolo Steam e expõe nomes quando a resposta da build os fornece; a instalação local examinada era o Steam build `27235125`, mas não foi iniciada para teste de rede, então a resposta ao vivo dessa build permanece sem validação. A contagem A2S_INFO é a fonte para desligamento por inatividade.
 
-No Windows, o processo é iniciado com console próprio e o encerramento pede CTRL+C nativo por `GenerateConsoleCtrlEvent`, aguardando o processo sair; não escreve comandos no stdin nem encerra à força. Se o sinal falhar ou o processo não sair dentro do timeout, o NexHost mantém o processo ativo e informa a falha. O servidor documenta salvamento automático periódico dos mundos no diretório `saveDirectory`; não há confirmação de save imediato via protocolo. Veja [FAQ oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16056312924957-Dedicated-Server-FAQ) e [configuração oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16055441447709-Dedicated-Server-Configuration).
+No Windows, o NexHost inicia o jogo em um console minimizado separado e aguarda até identificar o PID cujo caminho executável corresponda exatamente a `enshrouded_server.exe`; o PID intermediário de `cmd.exe` não é tratado como o jogo. Para desligar, anexa ao console do jogo e envia o evento nativo `CTRL_BREAK_EVENT`; aguarda a saída real do processo por pelo menos 240 segundos para permitir o salvamento e fechamento do mundo. O auxiliar consome a própria notificação de console; não escreve comandos no stdin nem encerra o jogo à força. Se o sinal falhar, o processo não sair ou não puder ser inspecionado com segurança, o NexHost mantém o estado `RUNNING` e informa a falha. O servidor mantém salvamentos rotativos e grava o mundo atual ao fechar; não há confirmação de save imediato via protocolo. Veja [FAQ oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16056312924957-Dedicated-Server-FAQ) e [configuração oficial](https://enshrouded.zendesk.com/hc/en-us/articles/16055441447709-Dedicated-Server-Configuration).
 
 ## Teste isolado de independência de processos
 
@@ -209,4 +230,20 @@ node scripts/verify-process-independence-fixtures.mjs
 Remove-Item Env:NX_FIXTURE_USE_DOTNET, Env:DOTNET_HOST_PATH
 ```
 
-Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.
+Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT nativo no console do fixture Enshrouded; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.
+
+## Organização dos logs
+
+- `<DATA_DIR>/logs/nexhost/controller/`: stdout e stderr de cada inicialização do controlador.
+- `<DATA_DIR>/logs/nexhost/tray/`: stdout/stderr das ações da bandeja e `shutdown.jsonl`, com pedido e resultado do desligamento.
+- `<DATA_DIR>/logs/servers/<id-do-servidor>/nexhost/runtime.jsonl`: eventos de inicialização, falha e encerramento vinculados ao servidor. O `LEIA-ME.txt` na pasta aponta para esse arquivo e para o diretório de logs nativos configurado.
+
+Os logs oficiais dos jogos permanecem nos locais configurados pelo próprio servidor; o NexHost não os copia nem altera. No Project Zomboid, se `logDirectory` não estiver cadastrado, o índice usa `~/Zomboid/Logs` quando esse diretório existir. O launcher organiza automaticamente os logs históricos reconhecidos. Logs que contenham o aviso de emissão do token inicial, ou que não possam ser inspecionados, ficam no lugar original e não são copiados.
+
+Cada ação **Desligar NexHost** recebe um identificador e grava eventos JSON Lines em `<DATA_DIR>/logs/nexhost/tray/shutdown.jsonl`. O resultado registra `controller_stopped`, `controller_still_active`, `controller_state_unverified` ou `timeout`, junto do PID validado, PID/código de saída do auxiliar, duração e detalhe. O registro não inclui tokens nem segredos.
+
+O token administrativo inicial deve ser criado com `npm.cmd run setup` antes de abrir o NexHost. O token aparece somente no terminal desse comando explícito; a inicialização normal não o imprime em logs. Se o arquivo local de autenticação não existir, o NexHost interrompe a inicialização do painel e orienta a executar o setup.
+
+## Central de notifica??es
+
+A p?gina **Notifica??es** mant?m por 90 dias os pedidos e resultados de iniciar, desligar, reiniciar, criar backup e restaurar, tanto pela web quanto pelo Discord. Um item come?a pendente e ? atualizado para sucesso, falha ou resultado n?o confirmado; reiniciar o NexHost n?o transforma uma opera??o incerta em sucesso. A lista atualiza a cada cinco segundos, mostra solicitante, origem, servidor e mundo, oferece marca??o individual/em lote e inclui tentativas Discord bloqueadas por permiss?o e eventos de conectividade do bot. O progresso de backup/restaura??o mostra etapa, percentual, arquivos, tempo decorrido e ETA quando dispon?vel. Caminhos locais e segredos s?o removidos das mensagens exibidas. Enquanto o painel estiver aberto, novos pedidos do Discord para iniciar, parar, reiniciar, criar/restaurar backup ou consultar jogadores tamb?m mostram um aviso tempor?rio no canto superior direito com a a??o, servidor, mundo e solicitante; o aviso some sozinho, mas o registro permanece na lista.

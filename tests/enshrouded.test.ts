@@ -2,7 +2,11 @@ import dgram from "node:dgram";
 import { describe, expect, it } from "vitest";
 import { parseEnshroudedConfig } from "../src/adapters/enshrouded-config.js";
 import { parseA2SInfo, parseA2SPlayers, SteamServerQuery } from "../src/adapters/steam-query.js";
-import { hasEnshroudedOnlineMarker, windowsConsoleSignalScript } from "../src/adapters/enshrouded-adapter.js";
+import {
+  hasEnshroudedOnlineMarker,
+  windowsConsoleLaunchCommand,
+  windowsConsoleSignalScript,
+} from "../src/adapters/enshrouded-adapter.js";
 import { serverConfigSchema } from "../src/domain/server.js";
 
 describe("Enshrouded configuration import", () => {
@@ -101,7 +105,20 @@ describe("Enshrouded startup and shutdown signals", () => {
     expect(script).toContain("FreeConsole()");
     expect(script).toContain("AttachConsole(1234)");
     expect(script).toContain("GenerateConsoleCtrlEvent(1,0)");
+    expect(script).toContain("HandlerRoutine");
+    expect(script).toContain("IgnoreConsoleSignal");
+    expect(script).toContain("AttachConsole failed:");
     expect(script).not.toContain("stdin");
     expect(() => windowsConsoleSignalScript(0)).toThrow();
+  });
+
+  it("launches Enshrouded in a separate minimized console and waits for exit", () => {
+    const command = windowsConsoleLaunchCommand("C:\\Games\\enshrouded_server.exe", ["--world", "my world"]);
+    expect(command.file.toLowerCase()).toMatch(/(?:cmd\.exe|cmd)$/);
+    expect(command.verbatim).toBe(true);
+    expect(command.args[0]).toBe("/d");
+    expect(command.args[1]).toBe("/s");
+    expect(command.args[3]).toContain('start "" /wait /min "C:\\Games\\enshrouded_server.exe" "--world" "my world"');
+    expect(() => windowsConsoleLaunchCommand("C:\\Games\\server.exe", ["safe&bad"])).toThrow();
   });
 });

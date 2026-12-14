@@ -14,10 +14,17 @@ import {
 } from "discord.js";
 import type { ServerRepository } from "../db/server-repository.js";
 import type { ProcessManager } from "../services/process-manager.js";
+import type { BackupService } from "../services/backup-service.js";
+import type { NotificationService } from "../services/notification-service.js";
+import type { ServerRecord } from "../domain/server.js";
 import { config } from "../config.js";
 import { logger } from "../logging/logger.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { IdleShutdownService } from "../services/idle-shutdown.js";
+import { DiscordStartNotificationService } from "../services/discord-start-notifications.js";
+import { profileForServer } from "../services/server-profiles.js";
+import { followActiveProgress, formatBackupProgress } from "../services/operation-progress.js";
+import { createServerDashboardEmbed } from "./server-dashboard.js";
 
 let lastPanelFingerprint: string | undefined;
 
@@ -38,19 +45,247 @@ function canManage(interaction: { user: { id: string }; member: unknown }): bool
   return isAdmin(interaction.user.id) || hasRole(interaction, config.managerRoleIds);
 }
 
-export function createBot(repository: ServerRepository, processManager: ProcessManager): Client {
+function recordPermissionDenial(
+  repository: ServerRepository,
+  notificationService: NotificationService | undefined,
+  action: string,
+  serverId: string | null,
+  actorId: string,
+): void {
+  const server = serverId ? repository.get(serverId) : undefined;
+  notificationService?.event({
+    ...(server ? { server } : { serverId }),
+    serverId,
+    action: "Permissão negada · " + action,
+    source: "discord",
+    actor: actorId,
+    status: "failed",
+    message: "O pedido não foi executado porque o usuário não tem a permissão necessária.",
+  });
+}
+
+async function queryPlayersWithNotification(
+  processManager: ProcessManager,
+  notificationService: NotificationService | undefined,
+  server: ServerRecord,
+  actorId: string,
+): Promise<{ players: string[] | null; supported: boolean }> {
+  const operationId = notificationService?.begin(server, "Consultar jogadores", "discord", actorId);
+  try {
+    const supported = processManager.supportsPlayerList(server);
+    const players = supported ? await processManager.getPlayers(server) : null;
+    const status = !supported ? "warning" : players === null ? "failed" : "success";
+    const message = !supported
+      ? "Este servidor não oferece consulta de jogadores."
+      : players === null
+        ? "Não foi possível consultar os jogadores."
+        : `Consulta concluída: ${players.length} jogador(es) conectado(s).`;
+    if (operationId) notificationService?.finish(operationId, status, message);
+    return { players, supported };
+  } catch (error) {
+    if (operationId)
+      notificationService?.finish(
+        operationId,
+        "failed",
+        error instanceof Error ? error.message : "Falha ao consultar os jogadores.",
+      );
+    throw error;
+  }
+}
+
+function profileSelection(server: ServerRecord, action: "start" | "backup") {
+  return [
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`sd:profile:${action}:${server.id}`)
+        .setPlaceholder("Selecione o mundo")
+        .setMinValues(1)
+        .setMaxValues(1)
+        .addOptions(
+          server.profiles.slice(0, 25).map((profile) => ({
+            label: profile.name.slice(0, 100),
+            description: `Mundo de ${server.name}`.slice(0, 100),
+            value: profile.id,
+          })),
+        ),
+    ),
+  ];
+}
+
+function backupSelection(server: ServerRecord, backups: ReturnType<BackupService["list"]>) {
+  return [
+    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`sd:restore:${server.id}`)
+        .setPlaceholder("Selecione o backup para restaurar")
+        .setMinValues(1)
+        .setMaxValues(1)
+        .addOptions(
+          backups.slice(0, 25).map((backup) => ({
+            label: `${backup.profileName} · ${new Date(backup.createdAt).toLocaleDateString("pt-BR")}`.slice(0, 100),
+            description:
+              `${backup.kind === "restore-safety" ? "Cópia de segurança" : "Backup"} · ${(backup.sizeBytes / 1024 ** 2).toFixed(1)} MB`.slice(
+                0,
+                100,
+              ),
+            value: backup.id,
+          })),
+        ),
+    ),
+  ];
+}
+
+function formatBackupResult(name: string, result: Awaited<ReturnType<BackupService["create"]>>): string {
+  const size =
+    result.backup.sizeBytes >= 1024 * 1024
+      ? `${(result.backup.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${(result.backup.sizeBytes / 1024).toFixed(0)} KB`;
+  const createdAt = new Date(result.backup.createdAt).toLocaleString("pt-BR");
+  return [
+    `Backup de **${name}** concluído · ${size} · ${createdAt}.`,
+    `Foram removidos ${result.removedOlderBackups} backup(s) antigo(s).`,
+    result.retentionWarning,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function formatBackupList(serverName: string, backups: ReturnType<BackupService["list"]>): string {
+  if (!backups.length) return `Nenhum backup encontrado para **${serverName}**.`;
+  const lines = backups.slice(0, 18).map((backup) => {
+    const size =
+      backup.sizeBytes >= 1024 ** 3
+        ? `${(backup.sizeBytes / 1024 ** 3).toFixed(1)} GB`
+        : `${(backup.sizeBytes / 1024 ** 2).toFixed(1)} MB`;
+    const date = new Date(backup.createdAt).toLocaleString("pt-BR");
+    return `• **${backup.profileName}** · ${date} · ${size}${backup.kind === "restore-safety" ? " · cópia de segurança" : ""}`;
+  });
+  return [
+    `Backups de **${serverName}**:`,
+    ...lines,
+    backups.length > lines.length ? `… e mais ${backups.length - lines.length}.` : "",
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 1950);
+}
+
+function formatRestoreResult(result: Awaited<ReturnType<BackupService["restore"]>>): string {
+  const safety = result.safetyBackup
+    ? ` Cópia de segurança do estado anterior criada em ${new Date(result.safetyBackup.createdAt).toLocaleString("pt-BR")}.`
+    : "";
+  return `Mundo **${result.backup.profileName}** restaurado. O servidor permaneceu offline.${safety}${result.warning ? ` ${result.warning}` : ""}`;
+}
+
+async function startFromDiscord(
+  repository: ServerRepository,
+  processManager: ProcessManager,
+  backupService: BackupService,
+  notifications: DiscordStartNotificationService,
+  notificationService: NotificationService | undefined,
+  server: ServerRecord,
+  profileId: string | undefined,
+  requesterId: string,
+  editOriginal: (content: string) => Promise<void>,
+): Promise<void> {
+  const profile = profileForServer(server, profileId);
+  const operationId = notificationService?.begin(server, "start", "discord", requesterId, profile.name);
+  const requestId = notifications.createRequest(server.id, profile.id, requesterId, editOriginal);
+  await notifications.sendAccepted(requestId);
+  try {
+    await processManager.start(server, requesterId, profile.id);
+  } catch (error) {
+    const activeProgress = backupService.getProgress(server.id);
+    if (activeProgress) {
+      if (operationId)
+        notificationService?.finish(
+          operationId,
+          "failed",
+          `Início bloqueado por ${activeProgress.action} em andamento (${activeProgress.percent}%).`,
+        );
+      const reason = "⛔ Início bloqueado porque há um backup ou restauração ativo.";
+      await notifications.failRequest(requestId, `${reason} ${formatBackupProgress(activeProgress)}`);
+      await followActiveProgress(backupService, server.id, editOriginal, reason, activeProgress);
+      return;
+    }
+    if (operationId)
+      notificationService?.finish(
+        operationId,
+        "failed",
+        error instanceof Error ? error.message : "Falha ao iniciar o servidor.",
+      );
+    await notifications.failRequest(requestId, error instanceof Error ? error.message : "Falha ao iniciar o servidor.");
+    return;
+  }
+  await notifications.reconcileRequest(requestId);
+  const finalState = repository.get(server.id)?.state;
+  if (operationId)
+    notificationService?.finish(
+      operationId,
+      finalState === "ONLINE" ? "success" : "unconfirmed",
+      finalState === "ONLINE"
+        ? "Servidor confirmado ONLINE."
+        : `Estado ${finalState ?? "desconhecido"}; inicialização não confirmada.`,
+    );
+  repository.audit("discord.server.start.request-processed", server.id, requesterId, {
+    requestId,
+    profileId: profile.id,
+  });
+}
+
+export function createBot(
+  repository: ServerRepository,
+  processManager: ProcessManager,
+  backupService: BackupService,
+  notificationService?: NotificationService,
+): Client {
   if (!config.discordToken || !config.guildId)
     throw new Error("Configure DISCORD_TOKEN e DISCORD_GUILD_ID para iniciar o bot.");
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  let discordWasReady = false;
+  const markDiscordReady = () => {
+    if (discordWasReady) return;
+    if (client.user)
+      notificationService?.event({
+        action: "Discord reconectado",
+        source: "system",
+        actor: "NexHost",
+        status: "info",
+        message: "A conexão do bot com o Discord foi restabelecida.",
+      });
+    discordWasReady = true;
+  };
+  client.on(Events.ClientReady, markDiscordReady);
+  client.on(Events.ShardResume, markDiscordReady);
+  client.on(Events.ShardDisconnect, () => {
+    if (discordWasReady)
+      notificationService?.event({
+        action: "Discord desconectado",
+        source: "system",
+        actor: "NexHost",
+        status: "warning",
+        message: "A conexão do bot com o Discord foi interrompida.",
+      });
+    discordWasReady = false;
+  });
   const idleShutdown = new IdleShutdownService(repository, processManager, async (message) => {
     if (!config.statusChannelId) return;
     const channel = await client.channels.fetch(config.statusChannelId);
     if (channel?.isTextBased() && "send" in channel)
       await channel.send({ content: message, allowedMentions: { parse: [] } });
   });
+  const startNotifications = new DiscordStartNotificationService(
+    repository,
+    processManager,
+    async (userId, content) => {
+      const user = await client.users.fetch(userId);
+      await user.send({ content, allowedMentions: { parse: [] } });
+    },
+  );
 
   client.once(Events.ClientReady, (readyClient) => {
     logger.info({ user: readyClient.user.tag }, "NexHost conectado ao Discord");
+    void startNotifications.reconcilePending();
     setInterval(
       () =>
         void idleShutdown
@@ -75,14 +310,31 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       return;
     }
 
+    notificationService?.rememberDiscordActor(
+      interaction.user.id,
+      interaction.user.globalName ?? interaction.user.username,
+      interaction.user.username,
+    );
+
     if (interaction.isAutocomplete()) {
-      const typed = interaction.options.getFocused().toLocaleLowerCase("pt-BR");
-      const options = repository
-        .list()
-        .filter((server) => server.name.toLocaleLowerCase("pt-BR").includes(typed) || server.id.includes(typed))
-        .slice(0, 25)
-        .map((server) => ({ name: `${server.name} · ${server.state}`, value: server.id }));
-      await interaction.respond(options);
+      const focused = interaction.options.getFocused(true);
+      const typed = focused.value.toLocaleLowerCase("pt-BR");
+      if (focused.name === "mundo") {
+        const serverId = interaction.options.getString("servidor");
+        const server = serverId ? repository.get(serverId) : undefined;
+        const options = (server?.profiles ?? [])
+          .filter((profile) => profile.name.toLocaleLowerCase("pt-BR").includes(typed))
+          .slice(0, 25)
+          .map((profile) => ({ name: profile.name, value: profile.id }));
+        await interaction.respond(options);
+      } else {
+        const options = repository
+          .list()
+          .filter((server) => server.name.toLocaleLowerCase("pt-BR").includes(typed) || server.id.includes(typed))
+          .slice(0, 25)
+          .map((server) => ({ name: `${server.name} · ${server.state}`, value: server.id }));
+        await interaction.respond(options);
+      }
       return;
     }
 
@@ -139,9 +391,107 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
         await interaction.reply({ content: "Servidor não encontrado ou desabilitado.", flags: MessageFlags.Ephemeral });
         return;
       }
-      if (interaction.commandName === "status") {
+      if (interaction.commandName === "backups") {
+        if (!canManage(interaction)) {
+          repository.audit("discord.denied.backups", id, interaction.user.id);
+          recordPermissionDenial(repository, notificationService, "backups", id, interaction.user.id);
+          await interaction.reply({
+            content: "Somente gerentes e administradores podem listar backups.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
         await interaction.reply({
-          content: `**${server.name}** — ${server.state}\nJogo: ${server.game}${server.gamePort ? `\nConexão: ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : "\nConexão: não configurada"}`,
+          content: formatBackupList(server.name, backupService.list(server.id, profileId)),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (interaction.commandName === "restore") {
+        if (!canManage(interaction)) {
+          repository.audit("discord.denied.restore", id, interaction.user.id);
+          recordPermissionDenial(repository, notificationService, "restore", id, interaction.user.id);
+          await interaction.reply({
+            content: "Somente gerentes e administradores podem restaurar backups.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
+        const backups = backupService.list(server.id, profileId);
+        if (!backups.length) {
+          await interaction.reply({
+            content: `Nenhum backup disponível para **${server.name}**${profileId ? " neste mundo" : ""}.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.reply({
+          content: `Escolha a cópia que será restaurada em **${server.name}**. O servidor precisa estar confirmado OFFLINE; o save atual será preservado automaticamente.`,
+          components: backupSelection(server, backups),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (interaction.commandName === "backup") {
+        if (!canManage(interaction)) {
+          repository.audit("discord.denied.backup", id, interaction.user.id);
+          recordPermissionDenial(repository, notificationService, "backup", id, interaction.user.id);
+          await interaction.reply({
+            content: "Somente gerentes e administradores podem criar backups.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
+        if (!profileId && server.profiles.length > 1) {
+          await interaction.reply({
+            content: `Escolha o mundo de **${server.name}** para criar o backup. O servidor precisa estar OFFLINE.`,
+            components: profileSelection(server, "backup"),
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        try {
+          const profile = server.profiles.find((item) => item.id === (profileId ?? server.profiles[0]?.id));
+          if (!profile) throw new Error("O mundo selecionado não pertence a este servidor.");
+          let lastProgressUpdate = 0;
+          let progressUpdates = Promise.resolve();
+          const result = await processManager.withOfflineServerLock(server.id, () =>
+            backupService.create(server.id, profile.id, interaction.user.id, (progress) => {
+              if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+              lastProgressUpdate = Date.now();
+              progressUpdates = progressUpdates
+                .then(() => interaction.editReply(formatBackupProgress(progress)))
+                .then(() => undefined)
+                .catch(() => undefined);
+            }),
+          );
+          await progressUpdates;
+          await interaction.editReply(formatBackupResult(profile.name, result));
+        } catch (error) {
+          const reason = "⏳ Já existe um backup ou restauração em andamento para este servidor.";
+          if (
+            !(await followActiveProgress(
+              backupService,
+              server.id,
+              (content) => interaction.editReply({ content, allowedMentions: { parse: [] } }),
+              reason,
+            ))
+          )
+            await interaction.editReply(
+              error instanceof Error ? error.message : "Não foi possível concluir a solicitação.",
+            );
+        }
+        return;
+      }
+      if (interaction.commandName === "status") {
+        const activeProfileId = repository.getManagedProcess(id)?.profileId;
+        const activeProfileName = server.profiles.find((profile) => profile.id === activeProfileId)?.name;
+        await interaction.reply({
+          content: `**${server.name}** — ${server.state}${activeProfileName ? `\nMundo ativo: ${activeProfileName}` : ""}\nJogo: ${server.game}${server.gamePort ? `\nConexão: ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : "\nConexão: não configurada"}`,
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -157,16 +507,15 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
         return;
       }
       if (interaction.commandName === "players") {
-        const players = await processManager.getPlayers(server);
-        const content =
-          players === null
-            ? "Este adaptador não conseguiu consultar jogadores; nenhum desligamento automático considera esse dado como zero."
-            : players.length
-              ? `Jogadores conectados (${players.length}):\n${players.map((name) => `• ${name}`).join("\n")}`
-              : "Nenhum jogador conectado.";
-        await interaction.reply({
-          content: content.slice(0, 1900),
-          flags: MessageFlags.Ephemeral,
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { players, supported } = await queryPlayersWithNotification(
+          processManager,
+          notificationService,
+          server,
+          interaction.user.id,
+        );
+        await interaction.editReply({
+          content: formatPlayerList(players, supported),
           allowedMentions: { parse: [] },
         });
         return;
@@ -190,17 +539,37 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       if (interaction.commandName === "start") {
         if (!canStart(interaction)) {
           repository.audit("discord.denied.start", id, interaction.user.id);
+          recordPermissionDenial(repository, notificationService, "start", id, interaction.user.id);
           await interaction.reply({
             content: "Você não tem autorização para iniciar servidores.",
             flags: MessageFlags.Ephemeral,
           });
           return;
         }
+        const profileId = interaction.options.getString("mundo") ?? undefined;
+        if (!profileId && server.profiles.length > 1) {
+          await interaction.reply({
+            content: `Escolha o mundo que será iniciado em **${server.name}**.`,
+            components: profileSelection(server, "start"),
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
-          await processManager.start(server, interaction.user.id);
-          const updated = repository.get(id);
-          await interaction.editReply(`Solicitação processada. Estado atual: **${updated?.state ?? "UNKNOWN"}**.`);
+          await startFromDiscord(
+            repository,
+            processManager,
+            backupService,
+            startNotifications,
+            notificationService,
+            server,
+            profileId,
+            interaction.user.id,
+            async (content) => {
+              await interaction.editReply({ content, allowedMentions: { parse: [] } });
+            },
+          );
         } catch (error) {
           await interaction.editReply(error instanceof Error ? error.message : "Falha ao iniciar o servidor.");
         }
@@ -209,20 +578,38 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       if (interaction.commandName === "stop" || interaction.commandName === "restart") {
         if (!canManage(interaction)) {
           repository.audit(`discord.denied.${interaction.commandName}`, id, interaction.user.id);
+          recordPermissionDenial(repository, notificationService, interaction.commandName, id, interaction.user.id);
           await interaction.reply({
             content: "Você não tem autorização para encerrar servidores.",
             flags: MessageFlags.Ephemeral,
           });
           return;
         }
+        const operationId = notificationService?.begin(server, interaction.commandName, "discord", interaction.user.id);
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
           if (interaction.commandName === "restart") await processManager.restart(server, interaction.user.id);
           else await processManager.stop(server, interaction.user.id);
+          const finalState = repository.get(server.id)?.state;
+          const confirmed = interaction.commandName === "stop" ? finalState === "OFFLINE" : finalState === "ONLINE";
+          if (operationId)
+            notificationService?.finish(
+              operationId,
+              confirmed ? "success" : "unconfirmed",
+              confirmed
+                ? `Operação confirmada: ${finalState}.`
+                : `Estado ${finalState ?? "desconhecido"}; operação não confirmada.`,
+            );
           await interaction.editReply(
             interaction.commandName === "restart" ? "Reinicialização concluída." : "Encerramento seguro confirmado.",
           );
         } catch (error) {
+          if (operationId)
+            notificationService?.finish(
+              operationId,
+              "failed",
+              error instanceof Error ? error.message : "Falha na operação do servidor.",
+            );
           await interaction.editReply(error instanceof Error ? error.message : "Falha ao encerrar o servidor.");
         }
         return;
@@ -241,6 +628,135 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
+    notificationService?.rememberDiscordActor(
+      interaction.user.id,
+      interaction.user.globalName ?? interaction.user.username,
+      interaction.user.username,
+    );
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith("sd:profile:")) {
+      const [, , action, id] = interaction.customId.split(":");
+      const server = id ? repository.get(id) : undefined;
+      const profileId = interaction.values[0];
+      if (!server || !profileId || !server.profiles.some((profile) => profile.id === profileId)) {
+        await interaction.reply({ content: "Servidor ou mundo não encontrado.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (action === "start" && !canStart(interaction)) {
+        repository.audit("discord.denied.start", server.id, interaction.user.id);
+        recordPermissionDenial(repository, notificationService, "start", server.id, interaction.user.id);
+        await interaction.reply({
+          content: "Você não tem autorização para iniciar servidores.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (action === "backup" && !canManage(interaction)) {
+        repository.audit("discord.denied.backup", server.id, interaction.user.id);
+        recordPermissionDenial(repository, notificationService, "backup", server.id, interaction.user.id);
+        await interaction.reply({
+          content: "Somente gerentes e administradores podem criar backups.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (action !== "start" && action !== "backup") return;
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const profile = server.profiles.find((item) => item.id === profileId)!;
+        if (action === "start") {
+          await startFromDiscord(
+            repository,
+            processManager,
+            backupService,
+            startNotifications,
+            notificationService,
+            server,
+            profile.id,
+            interaction.user.id,
+            async (content) => {
+              await interaction.editReply({ content, allowedMentions: { parse: [] } });
+            },
+          );
+        } else {
+          let lastProgressUpdate = 0;
+          let progressUpdates = Promise.resolve();
+          const result = await processManager.withOfflineServerLock(server.id, () =>
+            backupService.create(server.id, profile.id, interaction.user.id, (progress) => {
+              if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+              lastProgressUpdate = Date.now();
+              progressUpdates = progressUpdates
+                .then(() => interaction.editReply(formatBackupProgress(progress)))
+                .then(() => undefined)
+                .catch(() => undefined);
+            }),
+          );
+          await progressUpdates;
+          await interaction.editReply(formatBackupResult(profile.name, result));
+        }
+      } catch (error) {
+        const reason = "⏳ Já existe um backup ou restauração em andamento para este servidor.";
+        if (
+          !(await followActiveProgress(
+            backupService,
+            server.id,
+            (content) => interaction.editReply({ content, allowedMentions: { parse: [] } }),
+            reason,
+          ))
+        )
+          await interaction.editReply(
+            error instanceof Error ? error.message : "Não foi possível concluir a solicitação.",
+          );
+      }
+      return;
+    }
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith("sd:restore:")) {
+      const [, , serverId] = interaction.customId.split(":");
+      const server = serverId ? repository.get(serverId) : undefined;
+      const backupId = interaction.values[0];
+      const backup = backupId ? repository.getBackup(backupId) : undefined;
+      if (!server || !backup || backup.serverId !== server.id) {
+        await interaction.reply({ content: "Servidor ou backup não encontrado.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (!canManage(interaction)) {
+        repository.audit("discord.denied.restore", server.id, interaction.user.id);
+        recordPermissionDenial(repository, notificationService, "restore", server.id, interaction.user.id);
+        await interaction.reply({
+          content: "Somente gerentes e administradores podem restaurar backups.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        let lastProgressUpdate = 0;
+        let progressUpdates = Promise.resolve();
+        const result = await processManager.withOfflineServerLock(server.id, () =>
+          backupService.restore(server.id, backup.id, interaction.user.id, (progress) => {
+            if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+            lastProgressUpdate = Date.now();
+            progressUpdates = progressUpdates
+              .then(() => interaction.editReply(formatBackupProgress(progress)))
+              .then(() => undefined)
+              .catch(() => undefined);
+          }),
+        );
+        await progressUpdates;
+        await interaction.editReply(formatRestoreResult(result));
+      } catch (error) {
+        const reason = "⏳ Já existe um backup ou restauração em andamento para este servidor.";
+        if (
+          !(await followActiveProgress(
+            backupService,
+            server.id,
+            (content) => interaction.editReply({ content, allowedMentions: { parse: [] } }),
+            reason,
+          ))
+        )
+          await interaction.editReply(error instanceof Error ? error.message : "Falha ao restaurar o backup.");
+      }
+      return;
+    }
     if (interaction.isStringSelectMenu() && interaction.customId === "sd:server") {
       const id = interaction.values[0];
       const server = id ? repository.get(id) : undefined;
@@ -250,7 +766,9 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       }
       const embed = new EmbedBuilder()
         .setTitle(server.name)
-        .setDescription(`${server.game} · ${server.state}`)
+        .setDescription(
+          `${server.game} · ${server.state}${repository.getManagedProcess(server.id) ? ` · Mundo ativo: ${server.profiles.find((profile) => profile.id === repository.getManagedProcess(server.id)?.profileId)?.name ?? "desconhecido"}` : ""}`,
+        )
         .addFields(
           {
             name: "Conexão",
@@ -259,7 +777,13 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
               : "Não configurada",
             inline: true,
           },
-          { name: "Jogadores", value: "Não suportado por este adaptador", inline: true },
+          {
+            name: "Jogadores",
+            value: processManager.supportsPlayerList(server)
+              ? "Use o botão Jogadores abaixo ou /players para consultar nomes."
+              : "Consulta de nomes não suportada por este adaptador.",
+            inline: true,
+          },
         );
       const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
@@ -276,6 +800,11 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
           .setLabel("Reiniciar")
           .setStyle(ButtonStyle.Primary)
           .setDisabled(!processManager.supportsShutdown(server) || !processManager.isManaged(server.id)),
+        new ButtonBuilder()
+          .setCustomId(`sd:action:players:${server.id}`)
+          .setLabel("Jogadores")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(!processManager.supportsPlayerList(server)),
       );
       await interaction.reply({ embeds: [embed], components: [actions], flags: MessageFlags.Ephemeral });
       return;
@@ -285,6 +814,58 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       await interaction.reply({ content: "Painel atualizado.", flags: MessageFlags.Ephemeral });
       return;
     }
+    if (interaction.isButton() && interaction.customId === "sd:players") {
+      const operationId = notificationService?.beginHost(
+        "Consultar jogadores",
+        "discord",
+        interaction.user.id,
+        "Servidores online",
+      );
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const onlineServers = repository.list().filter((server) => server.state === "ONLINE");
+      const reports = await Promise.all(
+        onlineServers.map(async (server) => {
+          const supported = processManager.supportsPlayerList(server);
+          try {
+            const players = supported ? await processManager.getPlayers(server) : null;
+            return { players, supported, text: `**${server.name}**\n${formatPlayerList(players, supported)}` };
+          } catch {
+            return {
+              players: null,
+              supported: false,
+              text: `**${server.name}**\nN\u00e3o foi poss\u00edvel consultar jogadores.`,
+            };
+          }
+        }),
+      );
+      const allConfirmed = reports.every((report) => report.supported && report.players !== null);
+      if (operationId)
+        notificationService?.finish(
+          operationId,
+          reports.length === 0 ? "info" : allConfirmed ? "success" : "warning",
+          reports.length
+            ? `Consulta conclu\u00edda em ${reports.length} servidor(es); ${reports.reduce((total, report) => total + (report.players?.length ?? 0), 0)} jogador(es) informado(s).`
+            : "N\u00e3o havia servidores online para consultar.",
+        );
+      const content = reports.length
+        ? reports.map((report) => report.text).join("\n\n")
+        : "Nenhum servidor est\u00e1 online.";
+      await interaction.editReply({ content: content.slice(0, 1900), allowedMentions: { parse: [] } });
+      return;
+    }
+    if (interaction.isButton() && interaction.customId === "sd:host") {
+      const [host, resources] = await Promise.all([getHostSnapshot(), processManager.getResourceSnapshot()]);
+      await interaction.reply({
+        content: [
+          `**Host NexHost** · CPU ${host.cpuPercent.toFixed(0)}% · uptime ${Math.floor(host.uptimeSeconds / 3600)} h`,
+          `RAM livre: ${host.freeMemoryMb.toLocaleString("pt-BR")} / ${host.totalMemoryMb.toLocaleString("pt-BR")} MB`,
+          `Reservada: ${resources.reservedForStartupMb.toLocaleString("pt-BR")} MB · margem para iniciar: ${resources.availableForNewStartMb.toLocaleString("pt-BR")} MB · mínimo livre: ${resources.minimumFreeMemoryMb.toLocaleString("pt-BR")} MB`,
+          `Disco livre: ${host.freeDiskMb.toLocaleString("pt-BR")} MB`,
+        ].join("\n"),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
     if (!interaction.isButton() || !interaction.customId.startsWith("sd:action:")) return;
     const [, , action, id] = interaction.customId.split(":");
     const server = id ? repository.get(id) : undefined;
@@ -292,20 +873,52 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
       await interaction.reply({ content: "Servidor não encontrado.", flags: MessageFlags.Ephemeral });
       return;
     }
+    if (action === "players") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const { players, supported } = await queryPlayersWithNotification(
+        processManager,
+        notificationService,
+        server,
+        interaction.user.id,
+      );
+      await interaction.editReply({
+        content: formatPlayerList(players, supported),
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     if (action === "start") {
       if (!canStart(interaction)) {
         repository.audit("discord.denied.start", id ?? null, interaction.user.id);
+        recordPermissionDenial(repository, notificationService, "start", id ?? null, interaction.user.id);
         await interaction.reply({
           content: "Você não tem autorização para iniciar servidores.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
+      if (server.profiles.length > 1) {
+        await interaction.reply({
+          content: `Escolha o mundo que será iniciado em **${server.name}**.`,
+          components: profileSelection(server, "start"),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
-        await processManager.start(server, interaction.user.id);
-        await interaction.editReply(
-          `Solicitação processada. Estado atual: **${repository.get(server.id)?.state ?? "UNKNOWN"}**.`,
+        await startFromDiscord(
+          repository,
+          processManager,
+          backupService,
+          startNotifications,
+          notificationService,
+          server,
+          undefined,
+          interaction.user.id,
+          async (content) => {
+            await interaction.editReply({ content, allowedMentions: { parse: [] } });
+          },
         );
       } catch (error) {
         await interaction.editReply(error instanceof Error ? error.message : "Falha ao iniciar o servidor.");
@@ -315,26 +928,64 @@ export function createBot(repository: ServerRepository, processManager: ProcessM
     if (action === "stop" || action === "restart") {
       if (!canManage(interaction)) {
         repository.audit(`discord.denied.${action}`, id ?? null, interaction.user.id);
+        recordPermissionDenial(repository, notificationService, action, id ?? null, interaction.user.id);
         await interaction.reply({
           content: "Você não tem autorização para encerrar servidores.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
+      const operationId = notificationService?.begin(server, action, "discord", interaction.user.id);
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
         if (action === "restart") await processManager.restart(server, interaction.user.id);
         else await processManager.stop(server, interaction.user.id);
+        const finalState = repository.get(server.id)?.state;
+        const confirmed = action === "stop" ? finalState === "OFFLINE" : finalState === "ONLINE";
+        if (operationId)
+          notificationService?.finish(
+            operationId,
+            confirmed ? "success" : "unconfirmed",
+            confirmed
+              ? `Operação confirmada: ${finalState}.`
+              : `Estado ${finalState ?? "desconhecido"}; operação não confirmada.`,
+          );
         await interaction.editReply(
           action === "restart" ? "Reinicialização concluída." : "Encerramento seguro confirmado.",
         );
       } catch (error) {
+        if (operationId)
+          notificationService?.finish(
+            operationId,
+            "failed",
+            error instanceof Error ? error.message : "Falha na operação do servidor.",
+          );
         await interaction.editReply(error instanceof Error ? error.message : "Falha ao encerrar o servidor.");
       }
     }
   });
 
   return client;
+}
+
+function formatPlayerList(players: string[] | null, supported: boolean): string {
+  if (!supported) return "Este servidor não oferece consulta de nomes de jogadores.";
+  if (players === null) return "Não foi possível consultar os jogadores. A falha não significa zero jogadores.";
+  if (players.length === 0) return "0 jogadores conectados.";
+
+  const heading = `Jogadores conectados (${players.length}):`;
+  const lines: string[] = [];
+  let used = heading.length + 1;
+  for (const name of players) {
+    const line = `• ${name.replace(/[\r\n]/g, " ").trim()}`;
+    if (used + line.length + 1 > 1800) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  if (lines.length < players.length) {
+    lines.push(`… e mais ${players.length - lines.length} jogador(es) não exibidos pelo limite do Discord.`);
+  }
+  return [heading, ...lines].join("\n");
 }
 
 async function updatePanel(
@@ -352,31 +1003,25 @@ async function updatePanel(
     const textChannel = channel as TextChannel | NewsChannel;
     const servers = repository.list().slice(0, 24);
     const [host, resources] = await Promise.all([getHostSnapshot(), processManager.getResourceSnapshot()]);
-    const embed = new EmbedBuilder()
-      .setTitle("NexHost · servidores")
-      .setColor(0x3273dc)
-      .setDescription(
-        [
-          `Host: CPU ${host.cpuPercent.toFixed(0)}% · RAM livre ${host.freeMemoryMb} / ${host.totalMemoryMb} MB · ${resources.reservedForStartupMb} MB reservados para inicializações · mínimo livre ${resources.minimumFreeMemoryMb} MB · ${resources.availableForNewStartMb} MB de margem disponível · disco livre ${host.freeDiskMb} MB`,
-          `Instâncias gerenciadas: ${processManager.activeCount} · Uptime do host: ${Math.floor(host.uptimeSeconds / 3600)} h`,
-          `Verificado: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}`,
-        ].join("\n"),
-      );
-    for (const server of servers) {
-      embed.addFields({
-        name: `${server.name} · ${server.state}`,
-        value: `${server.game}${server.gamePort ? ` · ${server.publicHost ?? server.host}:${server.gamePort}/${server.gameProtocol.toUpperCase()}` : ""}\n${server.adapter === "enshrouded" ? "UDP · Steam A2S_INFO/A2S_PLAYER · desligamento seguro Windows" : "Jogadores: não suportado"} · reserva estimada na inicialização: ${server.estimatedRamMb} MB`,
-        inline: true,
-      });
-    }
-    if (servers.length === 0)
-      embed.addFields({ name: "Sem servidores cadastrados", value: "Cadastre uma instância pela CLI local." });
-
+    const playerCounts = new Map<string, number | null>();
+    await Promise.all(
+      servers
+        .filter((server) => server.state === "ONLINE")
+        .map(async (server) => {
+          if (!processManager.supportsPlayerList(server)) {
+            playerCounts.set(server.id, null);
+            return;
+          }
+          const players = await processManager.getPlayers(server);
+          playerCounts.set(server.id, players === null ? null : players.length);
+        }),
+    );
+    const embed = createServerDashboardEmbed({ servers, host, resources, playerCounts });
     const components = [
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
           .setCustomId("sd:server")
-          .setPlaceholder("Escolha um servidor para ver ações")
+          .setPlaceholder("Selecione um servidor para gerenciar")
           .setMinValues(1)
           .setMaxValues(1)
           .addOptions(
@@ -391,7 +1036,9 @@ async function updatePanel(
           .setDisabled(servers.length === 0),
       ),
       new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId("sd:refresh").setLabel("Atualizar").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("sd:refresh").setLabel("↻ Atualizar").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("sd:players").setLabel("♧ Jogadores").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("sd:host").setLabel("▣ Host").setStyle(ButtonStyle.Secondary),
       ),
     ];
     const payload = { embeds: [embed], components };
