@@ -152,6 +152,10 @@ describe("SQLite server persistence", () => {
     });
     expect(servers.markDiscordStartRequestStarting(request.id)).toBe(true);
     expect(servers.markDiscordStartRequestStarting(request.id)).toBe(false);
+    expect(servers.markDiscordStartRequestUnconfirmed(request.id, "Still waiting for adapter readiness.")).toBe(true);
+    expect(() =>
+      servers.createDiscordStartRequest({ ...request, id: "request-2", requesterId: "another-user" }),
+    ).toThrow();
     expect(servers.completeDiscordStartRequest(request.id, "online", null)).toBe(true);
     expect(servers.completeDiscordStartRequest(request.id, "failed", "late failure")).toBe(false);
     expect(servers.getDiscordStartRequest(request.id)).toMatchObject({
