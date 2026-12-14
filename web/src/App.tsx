@@ -126,7 +126,7 @@ function LoginScreen({ onLogin }: { onLogin: () => Promise<void> }) {
     <main className="login-shell">
       <div className="login-card">
         <div className="brand-mark large">
-          <Server size={23} />
+          <img src="/nexhost-mark.png" alt="" aria-hidden="true" />
         </div>
         <p className="eyebrow">ADMINISTRAÇÃO LOCAL</p>
         <h1>Bem-vindo ao NexHost</h1>
@@ -1415,7 +1415,7 @@ function App() {
       <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-mark">
-            <Server size={20} />
+            <img src="/nexhost-mark.png" alt="" aria-hidden="true" />
           </div>
           <div>
             <strong>NexHost</strong>
