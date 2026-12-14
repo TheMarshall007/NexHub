@@ -95,6 +95,32 @@ describe("SQLite server persistence", () => {
     expect(() => servers.audit("test.event", "test-server", "user-1", { ok: true })).not.toThrow();
   });
 
+  it("persists notification lifecycle, unread counts, reads, and 90-day pruning", () => {
+    const servers = repository();
+    const base = {
+      operationId: "operation-1",
+      serverId: null,
+      serverName: "Fixture",
+      profileName: null,
+      action: "start",
+      source: "web" as const,
+      actor: "Administrador local",
+      status: "pending" as const,
+      message: "Solicitação recebida.",
+    };
+    const id = servers.createNotification(base);
+    expect(servers.countUnreadNotifications()).toBe(1);
+    expect(servers.updateNotification("operation-1", "success", "ONLINE confirmado.")).toBe(true);
+    expect(servers.listNotifications()).toMatchObject([
+      { id, status: "success", message: "ONLINE confirmado.", resolvedAt: expect.any(String) },
+    ]);
+    expect(servers.markNotificationRead(id)).toBe(true);
+    expect(servers.countUnreadNotifications()).toBe(0);
+    expect(servers.createNotification({ ...base, operationId: "old-operation" })).toBeGreaterThan(id);
+    expect(servers.pruneNotifications(new Date(Date.now() + 60_000))).toBe(2);
+    expect(servers.listNotifications()).toEqual([]);
+  });
+
   it("persists multiple launch profiles independently", () => {
     const servers = repository();
     servers.add({

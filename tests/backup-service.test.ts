@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { migrateDatabase } from "../src/db/database.js";
 import { ServerRepository } from "../src/db/server-repository.js";
 import { BackupService } from "../src/services/backup-service.js";
+import { NotificationService } from "../src/services/notification-service.js";
 
 const databases: Database.Database[] = [];
 const folders: string[] = [];
@@ -29,14 +30,16 @@ async function fixture() {
     executablePath: path.join(root, "server.exe"),
     workingDirectory: root,
     saveDirectory: saves,
-    profiles: [{
-      id: "world-main",
-      name: "Main World",
-      executablePath: path.join(root, "server.exe"),
-      workingDirectory: root,
-      saveDirectory: saves,
-      args: [],
-    }],
+    profiles: [
+      {
+        id: "world-main",
+        name: "Main World",
+        executablePath: path.join(root, "server.exe"),
+        workingDirectory: root,
+        saveDirectory: saves,
+        args: [],
+      },
+    ],
   });
   let currentTime = new Date("2026-12-13T12:00:00.000Z");
   const createArchive = async (_source: string, archive: string) => {
@@ -58,7 +61,9 @@ async function fixture() {
     repository,
     service,
     saves,
-    setTime: (time: Date) => { currentTime = time; },
+    setTime: (time: Date) => {
+      currentTime = time;
+    },
   };
 }
 
@@ -68,6 +73,59 @@ afterEach(async () => {
 });
 
 describe("save backups", () => {
+  it("shows a Discord name and stable user ID for audit", async () => {
+    const { repository, service } = await fixture();
+    const notifications = new NotificationService(repository, service);
+    notifications.rememberDiscordActor("user-123", "Marshall", "marshall007");
+    notifications.event({
+      action: "start",
+      source: "discord",
+      actor: "user-123",
+      status: "pending",
+      message: "Solicitação recebida.",
+    });
+    expect(repository.listNotifications()[0]?.actor).toBe("Marshall (@marshall007, ID: user-123)");
+    notifications.close();
+  });
+
+  it("records a Discord player-list request as one completed notification", async () => {
+    const { repository, service } = await fixture();
+    const notifications = new NotificationService(repository, service);
+    notifications.rememberDiscordActor("user-123", "Marshall", "marshall007");
+    const operationId = notifications.beginHost("Consultar jogadores", "discord", "user-123", "Servidores online");
+    notifications.finish(operationId, "success", "Consulta concluída.");
+    expect(repository.listNotifications()).toMatchObject([
+      {
+        operationId,
+        action: "Consultar jogadores",
+        serverName: "Servidores online",
+        actor: "Marshall (@marshall007, ID: user-123)",
+        status: "success",
+      },
+    ]);
+    notifications.close();
+  });
+
+  it("persists backup progress and its final result as one notification", async () => {
+    const { repository, service } = await fixture();
+    const notifications = new NotificationService(repository, service);
+    try {
+      await service.create("world-test", "world-main", "local-web");
+      const [item] = repository.listNotifications();
+      expect(item).toMatchObject({
+        action: "Criar backup",
+        serverName: "Test Server",
+        profileName: "Main World",
+        source: "web",
+        actor: "Administrador local",
+        status: "success",
+        message: "Backup conclu\u00eddo.",
+      });
+    } finally {
+      notifications.close();
+    }
+  });
+
   it("exposes a snapshot of each active operation to concurrent callers", async () => {
     const { service } = await fixture();
     let activeSnapshot: ReturnType<BackupService["getProgress"]>;
@@ -100,7 +158,10 @@ describe("save backups", () => {
     setTime(new Date("2026-12-14T00:00:00.000Z"));
     const third = await service.create("world-test", "world-main", "manager");
     expect(third.removedOlderBackups).toBe(1);
-    expect(repository.listBackups("world-main").map((backup) => backup.id)).toEqual([third.backup.id, second.backup.id]);
+    expect(repository.listBackups("world-main").map((backup) => backup.id)).toEqual([
+      third.backup.id,
+      second.backup.id,
+    ]);
     await expect(readFile(first.backup.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(third.backup.archivePath)).toHaveLength(32);
   });
@@ -131,7 +192,9 @@ describe("save backups", () => {
     const broken = new BackupService(repository, {
       dataDirectory: path.join(path.dirname(saves), "failed-data"),
       allowedRoots: [path.dirname(saves)],
-      createArchive: async () => { throw new Error("archive failed"); },
+      createArchive: async () => {
+        throw new Error("archive failed");
+      },
     });
     await expect(broken.create("world-test", "world-main", "manager")).rejects.toThrow("archive failed");
     expect(service.listProfileStates("world-test")[0].cooldownBypassAvailable).toBe(true);
@@ -150,7 +213,9 @@ describe("save backups", () => {
     const broken = new BackupService(repository, {
       dataDirectory: path.join(path.dirname(saves), "failed-data"),
       allowedRoots: [path.dirname(saves)],
-      createArchive: async () => { throw new Error("archive failed"); },
+      createArchive: async () => {
+        throw new Error("archive failed");
+      },
     });
     await expect(broken.create("world-test", "world-main", "manager")).rejects.toThrow("archive failed");
     expect(repository.listBackups("world-main")).toEqual([]);
@@ -176,7 +241,9 @@ describe("save backups", () => {
     const failing = new BackupService(repository, {
       dataDirectory: path.join(path.dirname(saves), "data"),
       allowedRoots: [path.dirname(saves)],
-      extractArchive: async () => { throw new Error("damaged archive"); },
+      extractArchive: async () => {
+        throw new Error("damaged archive");
+      },
     });
     await expect(failing.restore("world-test", backup.backup.id, "manager")).rejects.toThrow("damaged archive");
     expect(await readFile(path.join(saves, "map.bin"), "utf8")).toBe("fixture save");

@@ -145,6 +145,7 @@ Na web, use o botão de jogadores no cartão do servidor para consultar quantida
 - `/start`, `/stop`, `/restart` (stop/restart só funcionam com adaptador e processo gerenciado compatíveis)
 
 Ao iniciar pelo Discord, o NexHost confirma primeiro que recebeu a solicitação. Quando o adaptador identificar `ONLINE`, o bot atualiza a resposta privada; se a interação já tiver expirado, envia uma DM ao solicitante. Se o processo estiver `RUNNING` sem confirmação de disponibilidade, o bot informa que ainda está verificando e continua acompanhando. Após reiniciar, solicitações pendentes são reconciliadas com o estado local e podem receber atualização por DM. Nenhuma notificação de inicialização é enviada a canais públicos.
+
 - `/admin painel`, `/admin servidores`
 
 O painel salva ID de canal e mensagem no SQLite e edita a mensagem existente. Se ela for removida, o bot cria outra. Ele atualiza CPU/RAM/disco do host, estados, conexão e RAM estimada; não inventa lista de jogadores.
@@ -229,7 +230,6 @@ Remove-Item Env:NX_FIXTURE_USE_DOTNET, Env:DOTNET_HOST_PATH
 
 Esse smoke test verifica RCON, A2S_INFO/A2S_PLAYER e marcador de save após CTRL_BREAK_EVENT nativo no console do fixture Enshrouded; ele não substitui o ciclo de reabertura pelo NexHost. Para executar o ciclo completo, o Windows precisa permitir os lançadores apphost. Para descartar o ambiente de teste, encerre primeiro os dois servidores pelo painel e o NexHost; depois remova somente `.test-process-cycle-data` e `.test-fixtures/process-cycle` desta worktree.
 
-
 ## Organização dos logs
 
 - `<DATA_DIR>/logs/nexhost/controller/`: stdout e stderr de cada inicialização do controlador.
@@ -241,3 +241,7 @@ Os logs oficiais dos jogos permanecem nos locais configurados pelo próprio serv
 Cada ação **Desligar NexHost** recebe um identificador e grava eventos JSON Lines em `<DATA_DIR>/logs/nexhost/tray/shutdown.jsonl`. O resultado registra `controller_stopped`, `controller_still_active`, `controller_state_unverified` ou `timeout`, junto do PID validado, PID/código de saída do auxiliar, duração e detalhe. O registro não inclui tokens nem segredos.
 
 O token administrativo inicial deve ser criado com `npm.cmd run setup` antes de abrir o NexHost. O token aparece somente no terminal desse comando explícito; a inicialização normal não o imprime em logs. Se o arquivo local de autenticação não existir, o NexHost interrompe a inicialização do painel e orienta a executar o setup.
+
+## Central de notifica??es
+
+A p?gina **Notifica??es** mant?m por 90 dias os pedidos e resultados de iniciar, desligar, reiniciar, criar backup e restaurar, tanto pela web quanto pelo Discord. Um item come?a pendente e ? atualizado para sucesso, falha ou resultado n?o confirmado; reiniciar o NexHost n?o transforma uma opera??o incerta em sucesso. A lista atualiza a cada cinco segundos, mostra solicitante, origem, servidor e mundo, oferece marca??o individual/em lote e inclui tentativas Discord bloqueadas por permiss?o e eventos de conectividade do bot. O progresso de backup/restaura??o mostra etapa, percentual, arquivos, tempo decorrido e ETA quando dispon?vel. Caminhos locais e segredos s?o removidos das mensagens exibidas. Enquanto o painel estiver aberto, novos pedidos do Discord para iniciar, parar, reiniciar, criar/restaurar backup ou consultar jogadores tamb?m mostram um aviso tempor?rio no canto superior direito com a a??o, servidor, mundo e solicitante; o aviso some sozinho, mas o registro permanece na lista.

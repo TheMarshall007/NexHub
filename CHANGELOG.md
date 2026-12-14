@@ -9,6 +9,8 @@
 
 # Em desenvolvimento
 
+- Adicionada central web de notifica??es persistentes, com resultados de opera??es, leitura, reten??o de 90 dias, progresso de backup/restaura??o e alertas de autoriza??o e conex?o Discord.
+
 - Adicionado o adaptador Enshrouded com importação seletiva do JSON, conexão UDP, consulta Steam A2S, confirmação por logs oficiais e encerramento por sinal de console nativo no Windows.
 - Adicionada migração SQLite não destrutiva para os caminhos de saves/logs e o novo tipo de adaptador.
 - A compatibilidade de consulta e encerramento ainda não foi validada contra um processo Enshrouded ao vivo; nenhuma instância real foi iniciada, alterada ou encerrada.

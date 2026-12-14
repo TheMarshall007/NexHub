@@ -4,6 +4,7 @@ import { openDatabase, migrateDatabase } from "./db/database.js";
 import { ServerRepository } from "./db/server-repository.js";
 import { ProcessManager } from "./services/process-manager.js";
 import { BackupService } from "./services/backup-service.js";
+import { NotificationService } from "./services/notification-service.js";
 import { createBot } from "./discord/bot.js";
 import { config } from "./config.js";
 import { logger } from "./logging/logger.js";
@@ -87,6 +88,7 @@ async function main(): Promise<void> {
   let releaseLock: (() => Promise<void>) | undefined;
   let client: Client | undefined;
   let adminApi: FastifyInstance | undefined;
+  let notificationService: NotificationService | undefined;
   try {
     releaseLock = await acquireInstanceLock();
     const repository = new ServerRepository(database);
@@ -105,6 +107,8 @@ async function main(): Promise<void> {
       dataDirectory: config.dataDir,
       allowedRoots: roots,
     });
+    notificationService = new NotificationService(repository, backupService, processManager);
+    notificationService.reconcilePending();
     await processManager.reconcilePersistedProcesses();
     processManager.startProcessMonitoring();
 
@@ -114,6 +118,7 @@ async function main(): Promise<void> {
         service,
         processManager,
         backupService,
+        notificationService,
         discordStatus: () => ({
           configured: Boolean(config.discordToken && config.guildId),
           connected: client?.isReady() ?? false,
@@ -123,7 +128,7 @@ async function main(): Promise<void> {
     }
 
     if (config.discordToken && config.guildId) {
-      client = createBot(repository, processManager, backupService);
+      client = createBot(repository, processManager, backupService, notificationService);
       try {
         await client.login(config.discordToken);
       } catch {
@@ -136,6 +141,7 @@ async function main(): Promise<void> {
     }
   } catch (error) {
     client?.destroy();
+    notificationService?.close();
     if (adminApi) await adminApi.close();
     database.close();
     await releaseLock?.();
@@ -148,6 +154,7 @@ async function main(): Promise<void> {
     closing = true;
     logger.info("Stopping NexHost");
     client?.destroy();
+    notificationService?.close();
     if (adminApi) await adminApi.close();
     database.close();
     await releaseLock?.();
