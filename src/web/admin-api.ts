@@ -298,6 +298,10 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
     policies: options.repository.list().flatMap((server) => options.backupService.listProfileStates(server.id)),
   }));
 
+  app.get("/api/operations/progress", { preHandler: adminPreHandler }, async () => ({
+    progress: options.backupService.listProgress(),
+  }));
+
   app.get("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
     if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
@@ -373,6 +377,13 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
         else await options.processManager.restart(server, "local-web");
         return { server: serverView(options.repository.get(id)!, options) };
       } catch (error) {
+        const activeOperation = action === "start" ? options.backupService.getProgress(id) : undefined;
+        if (activeOperation) {
+          return reply.code(409).send({
+            error: error instanceof Error ? error.message : "Início bloqueado por uma operação em andamento.",
+            operationProgress: activeOperation,
+          });
+        }
         return invalid(reply, error instanceof Error ? error.message : "Server operation failed.", 409);
       }
     });

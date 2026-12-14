@@ -39,7 +39,8 @@ import {
 } from "lucide-react";
 import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
 import { parseEnshroudedConfig } from "../../src/adapters/enshrouded-config.js";
-import { api, authStatus, login, logout, type BackupProfileState, type BackupProgress, type BackupSummary, type Overview, type ServerItem } from "./api";
+import { formatDuration, getProgressTiming } from "../../src/domain/progress-timing.js";
+import { api, authStatus, login, logout, ApiError, type BackupProfileState, type BackupProgress, type BackupSummary, type Overview, type ServerItem } from "./api";
 import { groupBackupsByProfile } from "./backup-groups";
 
 type Page = "overview" | "servers" | "settings" | "discord" | "logs";
@@ -174,6 +175,25 @@ function MetricCard({
   );
 }
 
+function BackupProgressStatus({ progress }: { progress: BackupProgress }) {
+  const timing = getProgressTiming(progress);
+  const action = progress.action === "backup" ? "backup" : "restauração";
+  const files = progress.totalFiles > 0
+    ? ` · ${progress.filesCompleted.toLocaleString("pt-BR")}/${progress.totalFiles.toLocaleString("pt-BR")} arquivos`
+    : "";
+  const eta = timing.estimatedRemainingSeconds === undefined
+    ? ""
+    : ` · estimativa de ${formatDuration(timing.estimatedRemainingSeconds)} restantes`;
+  return (
+    <div className="backup-progress-blocker" role="status" aria-live="polite">
+      <strong>Início bloqueado enquanto o {action} de {progress.profileName} está em andamento.</strong>
+      <progress max={100} value={progress.percent} aria-label={`Progresso do ${action}`} />
+      <small>{progress.message ?? progress.stage} · {progress.percent}%{files} · decorrido {formatDuration(timing.elapsedSeconds)}{eta}</small>
+      <small>Esta tentativa não foi enfileirada. Tente iniciar novamente após a conclusão.</small>
+    </div>
+  );
+}
+
 function ServerCard({
   server,
   onAction,
@@ -200,7 +220,8 @@ function ServerCard({
     server.enabled &&
     ["OFFLINE", "ERROR", "UNKNOWN"].includes(server.state) &&
     !server.maintenance.enabled &&
-    server.startBlockers.length === 0;
+    server.startBlockers.length === 0 &&
+    !progress;
   const canStop = server.managed && server.supportsShutdown && ["RUNNING", "ONLINE"].includes(server.state);
   return (
     <article className="server-card">
@@ -295,6 +316,7 @@ function ServerCard({
         </Button>
         {progress && <span role="status">Operação em andamento · {progress.percent}%</span>}
       </div>
+      {progress && <BackupProgressStatus progress={progress} />}
       {server.startBlockers.length > 0 && (
         <div className="card-hint start-blockers" role="status">
           <CircleHelp size={14} />
@@ -1022,9 +1044,18 @@ function App() {
     if (!authenticated || formServer !== undefined) return;
     const timer = window.setInterval(() => {
       void refresh().catch((error) => showToast(error, true));
-    }, backupState.progress.length ? 1000 : 15_000);
+    }, 15_000);
     return () => window.clearInterval(timer);
-  }, [authenticated, backupState.progress.length, formServer, refresh]);
+  }, [authenticated, formServer, refresh]);
+  useEffect(() => {
+    if (!authenticated || formServer !== undefined) return;
+    const timer = window.setInterval(() => {
+      void api.operationProgress().then(({ progress }) => {
+        setBackupState((current) => ({ ...current, progress }));
+      }).catch(() => undefined);
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, formServer]);
 
   const showToast = (error: unknown, isError = false) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -1045,6 +1076,12 @@ function App() {
       await refresh();
       showToast(`Ação de ${actionName} solicitada.`);
     } catch (error) {
+      if (action === "start" && error instanceof ApiError && error.operationProgress) {
+        setBackupState((current) => ({
+          ...current,
+          progress: [...current.progress.filter((item) => item.serverId !== id), error.operationProgress!],
+        }));
+      }
       showToast(error, true);
     } finally {
       setBusyId(undefined);

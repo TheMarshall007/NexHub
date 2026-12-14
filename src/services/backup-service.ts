@@ -101,6 +101,11 @@ export class BackupService {
     return [...this.progress.values()].filter((item) => item.state === "running");
   }
 
+  getProgress(serverId: string): BackupProgress | undefined {
+    const active = this.progress.get(serverId);
+    return active?.state === "running" ? { ...active } : undefined;
+  }
+
   list(serverId: string, profileId?: string): ServerBackupSummary[] {
     return this.repository.listServerBackups(serverId, profileId).map((item) => ({
       id: item.id,

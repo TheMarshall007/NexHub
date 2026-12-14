@@ -68,6 +68,18 @@ afterEach(async () => {
 });
 
 describe("save backups", () => {
+  it("exposes a snapshot of each active operation to concurrent callers", async () => {
+    const { service } = await fixture();
+    let activeSnapshot: ReturnType<BackupService["getProgress"]>;
+    const unsubscribe = service.subscribe((item) => {
+      if (item.state === "running") activeSnapshot = service.getProgress(item.serverId);
+    });
+    await service.create("world-test", "world-main", "manager");
+    unsubscribe();
+    expect(activeSnapshot).toMatchObject({ action: "backup", profileId: "world-main", state: "running" });
+    expect(service.getProgress("world-test")).toBeUndefined();
+  });
+
   it("requires confirmed OFFLINE state and a save profile", async () => {
     const { repository, service } = await fixture();
     repository.setState("world-test", "RUNNING");
