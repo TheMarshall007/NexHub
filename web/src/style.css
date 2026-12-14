@@ -1781,3 +1781,59 @@ tr:last-child td {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.notification-toast-stack {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 110;
+  display: grid;
+  gap: 10px;
+  width: min(420px, calc(100vw - 32px));
+}
+
+.notification-toast {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 30px;
+  align-items: start;
+  gap: 11px;
+  padding: 14px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--blue) 50%, var(--border));
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  animation: notification-toast-in 180ms ease-out;
+}
+
+.notification-toast > svg {
+  margin-top: 2px;
+  color: var(--blue);
+}
+
+.notification-toast > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.notification-toast strong {
+  font-size: 13px;
+}
+
+.notification-toast span {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+@keyframes notification-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

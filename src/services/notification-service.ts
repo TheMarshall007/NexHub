@@ -75,6 +75,22 @@ export class NotificationService {
     return operationId;
   }
 
+  beginHost(action: string, source: NotificationSource, actor: string, serverName = "Host"): string {
+    const operationId = randomUUID();
+    this.repository.createNotification({
+      operationId,
+      serverId: null,
+      serverName,
+      profileName: null,
+      action,
+      source,
+      actor: this.actorFor(source, actor),
+      status: "pending",
+      message: "Solicitação recebida; aguardando confirmação.",
+    });
+    return operationId;
+  }
+
   finish(operationId: string, status: NotificationStatus, message: string): void {
     this.repository.updateNotification(operationId, status, safeMessage(message));
     const notification = this.repository.listNotifications(100).find((item) => item.operationId === operationId);

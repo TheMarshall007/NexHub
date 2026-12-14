@@ -64,6 +64,35 @@ function recordPermissionDenial(
   });
 }
 
+async function queryPlayersWithNotification(
+  processManager: ProcessManager,
+  notificationService: NotificationService | undefined,
+  server: ServerRecord,
+  actorId: string,
+): Promise<{ players: string[] | null; supported: boolean }> {
+  const operationId = notificationService?.begin(server, "Consultar jogadores", "discord", actorId);
+  try {
+    const supported = processManager.supportsPlayerList(server);
+    const players = supported ? await processManager.getPlayers(server) : null;
+    const status = !supported ? "warning" : players === null ? "failed" : "success";
+    const message = !supported
+      ? "Este servidor não oferece consulta de jogadores."
+      : players === null
+        ? "Não foi possível consultar os jogadores."
+        : `Consulta concluída: ${players.length} jogador(es) conectado(s).`;
+    if (operationId) notificationService?.finish(operationId, status, message);
+    return { players, supported };
+  } catch (error) {
+    if (operationId)
+      notificationService?.finish(
+        operationId,
+        "failed",
+        error instanceof Error ? error.message : "Falha ao consultar os jogadores.",
+      );
+    throw error;
+  }
+}
+
 function profileSelection(server: ServerRecord, action: "start" | "backup") {
   return [
     new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
@@ -479,8 +508,12 @@ export function createBot(
       }
       if (interaction.commandName === "players") {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const supported = processManager.supportsPlayerList(server);
-        const players = supported ? await processManager.getPlayers(server) : null;
+        const { players, supported } = await queryPlayersWithNotification(
+          processManager,
+          notificationService,
+          server,
+          interaction.user.id,
+        );
         await interaction.editReply({
           content: formatPlayerList(players, supported),
           allowedMentions: { parse: [] },
@@ -782,16 +815,41 @@ export function createBot(
       return;
     }
     if (interaction.isButton() && interaction.customId === "sd:players") {
+      const operationId = notificationService?.beginHost(
+        "Consultar jogadores",
+        "discord",
+        interaction.user.id,
+        "Servidores online",
+      );
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const onlineServers = repository.list().filter((server) => server.state === "ONLINE");
       const reports = await Promise.all(
         onlineServers.map(async (server) => {
           const supported = processManager.supportsPlayerList(server);
-          const players = supported ? await processManager.getPlayers(server) : null;
-          return `**${server.name}**\n${formatPlayerList(players, supported)}`;
+          try {
+            const players = supported ? await processManager.getPlayers(server) : null;
+            return { players, supported, text: `**${server.name}**\n${formatPlayerList(players, supported)}` };
+          } catch {
+            return {
+              players: null,
+              supported: false,
+              text: `**${server.name}**\nN\u00e3o foi poss\u00edvel consultar jogadores.`,
+            };
+          }
         }),
       );
-      const content = reports.length ? reports.join("\n\n") : "Nenhum servidor está online.";
+      const allConfirmed = reports.every((report) => report.supported && report.players !== null);
+      if (operationId)
+        notificationService?.finish(
+          operationId,
+          reports.length === 0 ? "info" : allConfirmed ? "success" : "warning",
+          reports.length
+            ? `Consulta conclu\u00edda em ${reports.length} servidor(es); ${reports.reduce((total, report) => total + (report.players?.length ?? 0), 0)} jogador(es) informado(s).`
+            : "N\u00e3o havia servidores online para consultar.",
+        );
+      const content = reports.length
+        ? reports.map((report) => report.text).join("\n\n")
+        : "Nenhum servidor est\u00e1 online.";
       await interaction.editReply({ content: content.slice(0, 1900), allowedMentions: { parse: [] } });
       return;
     }
@@ -817,8 +875,12 @@ export function createBot(
     }
     if (action === "players") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const supported = processManager.supportsPlayerList(server);
-      const players = supported ? await processManager.getPlayers(server) : null;
+      const { players, supported } = await queryPlayersWithNotification(
+        processManager,
+        notificationService,
+        server,
+        interaction.user.id,
+      );
       await interaction.editReply({
         content: formatPlayerList(players, supported),
         allowedMentions: { parse: [] },

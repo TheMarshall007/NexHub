@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFieldArray, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -1106,6 +1106,8 @@ function App() {
   const [page, setPage] = useState<Page>("overview");
   const [formServer, setFormServer] = useState<ServerItem | null | undefined>();
   const [toast, setToast] = useState<{ message: string; error?: boolean }>();
+  const [notificationToasts, setNotificationToasts] = useState<{ id: number; title: string; message: string }[]>([]);
+  const seenNotificationIds = useRef(new Set<number>());
   const [busyId, setBusyId] = useState<string>();
   const [theme, setTheme] = useState<"dark" | "light">(
     (localStorage.getItem("serverdock-theme") as "dark" | "light") ?? "dark",
@@ -1123,20 +1125,16 @@ function App() {
   }, [theme]);
 
   const refresh = useCallback(async () => {
-    const [nextOverview, nextSettings, nextLogs, nextBackups, nextNotifications] = await Promise.all([
+    const [nextOverview, nextSettings, nextLogs, nextBackups] = await Promise.all([
       api.getOverview(),
       api.getSettings(),
       api.logs(),
       api.backups(),
-      api.notifications(),
     ]);
     setOverview(nextOverview);
     setSettings(nextSettings);
     setLogs(nextLogs);
     setBackupState(nextBackups);
-    setNotifications(nextNotifications.notifications);
-    setUnreadNotifications(nextNotifications.unreadCount);
-    setNotificationsHasMore(nextNotifications.hasMore);
   }, []);
 
   useEffect(() => {
@@ -1167,22 +1165,54 @@ function App() {
     return () => window.clearInterval(timer);
   }, [authenticated, formServer]);
   useEffect(() => {
-    if (!authenticated || formServer !== undefined) return;
+    if (!authenticated) return;
+    const openedAt = Date.now();
+    const pollNotifications = async (initial: boolean) => {
+      const result = await api.notifications();
+      const unseen = result.notifications.filter((item) => !seenNotificationIds.current.has(item.id));
+      for (const item of result.notifications) seenNotificationIds.current.add(item.id);
+      const arrivals = unseen.filter(
+        (item) =>
+          item.source === "discord" &&
+          (!initial || Date.parse(item.createdAt) >= openedAt) &&
+          (["start", "stop", "restart", "Criar backup", "Restaurar backup", "Consultar jogadores"].some((action) =>
+            item.action.toLowerCase().includes(action.toLowerCase()),
+          ) ||
+            item.action.startsWith("Permiss\u00e3o negada")),
+      );
+      if (arrivals.length) {
+        setNotificationToasts((current) =>
+          [
+            ...current,
+            ...arrivals.map((item) => ({
+              id: item.id,
+              title: item.action.startsWith("Permiss\u00e3o negada")
+                ? "Pedido Discord recusado"
+                : "Novo pedido no Discord",
+              message: `${item.action === "start" ? "Iniciar servidor" : item.action === "stop" ? "Desligar servidor" : item.action === "restart" ? "Reiniciar servidor" : item.action} \u00b7 ${item.serverName}${item.profileName ? ` / ${item.profileName}` : ""} \u00b7 ${item.actor}`,
+            })),
+          ].slice(-4),
+        );
+        for (const item of arrivals) {
+          window.setTimeout(
+            () => setNotificationToasts((current) => current.filter((toastItem) => toastItem.id !== item.id)),
+            7000,
+          );
+        }
+      }
+      setNotifications((current) => {
+        const freshIds = new Set(result.notifications.map((item) => item.id));
+        return [...result.notifications, ...current.filter((item) => !freshIds.has(item.id))];
+      });
+      setUnreadNotifications(result.unreadCount);
+      setNotificationsHasMore(result.hasMore);
+    };
+    void pollNotifications(true).catch(() => undefined);
     const timer = window.setInterval(() => {
-      void api
-        .notifications()
-        .then((result) => {
-          setNotifications((current) => {
-            const newestIds = new Set(result.notifications.map((item) => item.id));
-            return [...result.notifications, ...current.filter((item) => !newestIds.has(item.id))];
-          });
-          setUnreadNotifications(result.unreadCount);
-          setNotificationsHasMore(result.hasMore);
-        })
-        .catch(() => undefined);
+      void pollNotifications(false).catch(() => undefined);
     }, 5_000);
     return () => window.clearInterval(timer);
-  }, [authenticated, formServer]);
+  }, [authenticated]);
 
   const markNotificationRead = async (id: number) => {
     const result = await api.markNotificationRead(id);
@@ -2086,6 +2116,28 @@ function App() {
         <div className={`toast ${toast.error ? "toast-error" : ""}`}>
           <span>{toast.error ? <X size={16} /> : <Check size={16} />}</span>
           {toast.message}
+        </div>
+      )}
+      {notificationToasts.length > 0 && (
+        <div className="notification-toast-stack" aria-live="polite" aria-relevant="additions">
+          {notificationToasts.map((item) => (
+            <div className="notification-toast" key={item.id}>
+              <Bell size={18} />
+              <div>
+                <strong>{item.title}</strong>
+                <span>{item.message}</span>
+              </div>
+              <button
+                className="icon-button"
+                aria-label="Fechar notificação"
+                onClick={() =>
+                  setNotificationToasts((current) => current.filter((toastItem) => toastItem.id !== item.id))
+                }
+              >
+                <X size={16} />
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>

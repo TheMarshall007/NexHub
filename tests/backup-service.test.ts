@@ -88,6 +88,24 @@ describe("save backups", () => {
     notifications.close();
   });
 
+  it("records a Discord player-list request as one completed notification", async () => {
+    const { repository, service } = await fixture();
+    const notifications = new NotificationService(repository, service);
+    notifications.rememberDiscordActor("user-123", "Marshall", "marshall007");
+    const operationId = notifications.beginHost("Consultar jogadores", "discord", "user-123", "Servidores online");
+    notifications.finish(operationId, "success", "Consulta concluída.");
+    expect(repository.listNotifications()).toMatchObject([
+      {
+        operationId,
+        action: "Consultar jogadores",
+        serverName: "Servidores online",
+        actor: "Marshall (@marshall007, ID: user-123)",
+        status: "success",
+      },
+    ]);
+    notifications.close();
+  });
+
   it("persists backup progress and its final result as one notification", async () => {
     const { repository, service } = await fixture();
     const notifications = new NotificationService(repository, service);
