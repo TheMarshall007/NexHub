@@ -768,6 +768,19 @@ textarea:focus-visible {
   justify-content: space-between;
   gap: 12px;
 }
+.backup-progress-blocker {
+  display: grid;
+  gap: 6px;
+  margin-top: 9px;
+  padding: 10px;
+  color: var(--warning, #f0a450);
+  background: color-mix(in srgb, var(--warning, #f0a450) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning, #f0a450) 28%, transparent);
+  border-radius: 8px;
+  font-size: 11px;
+}
+.backup-progress-blocker progress { width: 100%; height: 7px; }
+.backup-progress-blocker small { color: var(--muted); line-height: 1.45; }
 .backup-profile-head h3 {
   margin: 0 0 3px;
   font-size: 13px;

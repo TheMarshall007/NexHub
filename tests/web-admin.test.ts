@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { migrateDatabase } from "../src/db/database.js";
 import { ServerRepository } from "../src/db/server-repository.js";
 import { ProcessManager } from "../src/services/process-manager.js";
 import { BackupService } from "../src/services/backup-service.js";
+import { createZipArchive } from "../src/services/backup-archive.js";
 import { ServerService } from "../src/services/server-service.js";
 import { buildAdminApi } from "../src/web/admin-api.js";
 import { initializeWebToken, loadWebAuth } from "../src/web/auth.js";
@@ -30,14 +31,14 @@ function cookie(response: { headers: Record<string, string | string[] | undefine
   return header.split(";")[0]!;
 }
 
-async function fixture() {
+async function fixture(makeBackupService?: (repository: ServerRepository) => BackupService) {
   const database = new Database(":memory:");
   databases.push(database);
   migrateDatabase(database);
   const repository = new ServerRepository(database);
   const service = new ServerService(repository, [path.resolve("tests/fixtures")]);
   const processManager = new ProcessManager(repository, { processInspector: async () => [] });
-  const backupService = new BackupService(repository, { dataDirectory: os.tmpdir(), allowedRoots: [path.resolve("tests/fixtures")] });
+  const backupService = makeBackupService?.(repository) ?? new BackupService(repository, { dataDirectory: os.tmpdir(), allowedRoots: [path.resolve("tests/fixtures")] });
   const app = await buildAdminApi({
     repository,
     service,
@@ -49,7 +50,7 @@ async function fixture() {
     staticDirectory: path.resolve("tests/fixtures/missing-web-dist"),
     discordStatus: () => ({ configured: false, connected: false, user: null }),
   });
-  return { app, repository, service };
+  return { app, repository, service, processManager, backupService };
 }
 
 async function authenticated(app: Awaited<ReturnType<typeof buildAdminApi>>) {
@@ -66,6 +67,59 @@ async function authenticated(app: Awaited<ReturnType<typeof buildAdminApi>>) {
 }
 
 describe("local admin authentication and API security", () => {
+  it("returns active backup progress when a web start is blocked", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "nexhost-operation-progress-"));
+    roots.add(directory);
+    const saveDirectory = path.join(directory, "save");
+    await mkdir(saveDirectory, { recursive: true });
+    await writeFile(path.join(saveDirectory, "map.bin"), "fixture world");
+    let markArchiveEntered!: () => void;
+    const archiveEntered = new Promise<void>((resolve) => { markArchiveEntered = resolve; });
+    let releaseArchive!: () => void;
+    const archiveGate = new Promise<void>((resolve) => { releaseArchive = resolve; });
+    let backupService!: BackupService;
+    const { app, repository, processManager } = await fixture((repo) => {
+      backupService = new BackupService(repo, {
+        dataDirectory: path.join(directory, "data"),
+        allowedRoots: [directory],
+        createArchive: async (source, archive, onProgress) => {
+          markArchiveEntered();
+          await archiveGate;
+          await createZipArchive(source, archive, onProgress);
+        },
+      });
+      return backupService;
+    });
+    repository.add({
+      id: "progress-server",
+      name: "Progress server",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: path.join(directory, "server.exe"),
+      workingDirectory: directory,
+      saveDirectory,
+      profiles: [{ id: "world-main", name: "Main World", executablePath: path.join(directory, "server.exe"), workingDirectory: directory, saveDirectory, args: [] }],
+    });
+    const operation = processManager.withOfflineServerLock("progress-server", () => backupService.create("progress-server", "world-main", "tester"));
+    try {
+      await archiveEntered;
+      const session = await authenticated(app);
+      const headers = { host, origin, cookie: session.cookie, "x-csrf-token": session.csrf };
+      const progressResponse = await app.inject({ method: "GET", url: "/api/operations/progress", headers });
+      expect(progressResponse.json<{ progress: { serverId: string; action: string }[] }>().progress).toEqual([
+        expect.objectContaining({ serverId: "progress-server", action: "backup" }),
+      ]);
+      const blocked = await app.inject({ method: "POST", url: "/api/servers/progress-server/start", headers, payload: {} });
+      expect(blocked.statusCode).toBe(409);
+      expect(blocked.json<{ operationProgress: { profileName: string; state: string } }>().operationProgress)
+        .toMatchObject({ profileName: "Main World", state: "running" });
+    } finally {
+      releaseArchive();
+      await operation;
+      await app.close();
+    }
+  });
+
   it("stores a salted token hash and verifies credentials without storing the token", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "serverdock-auth-"));
     roots.add(directory);
@@ -95,6 +149,7 @@ describe("local admin authentication and API security", () => {
           .statusCode,
       ).toBe(403);
       expect((await app.inject({ method: "GET", url: "/api/servers", headers: { host } })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: "/api/operations/progress", headers: { host } })).statusCode).toBe(401);
       const preflight = await app.inject({ method: "GET", url: "/api/auth/csrf", headers: { host } });
       const response = await app.inject({
         method: "POST",

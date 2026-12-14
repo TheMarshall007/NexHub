@@ -110,6 +110,13 @@ export interface BackupState {
 
 let csrfToken: string | undefined;
 
+export class ApiError extends Error {
+  constructor(message: string, readonly operationProgress?: BackupProgress) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
@@ -118,8 +125,8 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && csrfToken) headers.set("x-csrf-token", csrfToken);
   const response = await fetch(url, { ...init, headers, credentials: "same-origin" });
   if (response.status === 204) return undefined as T;
-  const result = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) throw new Error(result.error ?? `Request failed (${response.status}).`);
+  const result = (await response.json().catch(() => ({}))) as T & { error?: string; operationProgress?: BackupProgress };
+  if (!response.ok) throw new ApiError(result.error ?? `Request failed (${response.status}).`, result.operationProgress);
   return result;
 }
 
@@ -169,6 +176,7 @@ export const api = {
   players: (id: string) =>
     request<{ players: string[] | null; supported: boolean }>(`/api/servers/${encodeURIComponent(id)}/players`),
   backups: () => request<BackupState>("/api/backups"),
+  operationProgress: () => request<{ progress: BackupProgress[] }>("/api/operations/progress"),
   serverBackups: (serverId: string) =>
     request<BackupState>("/api/servers/" + encodeURIComponent(serverId) + "/backups"),
   createBackup: (serverId: string, profileId: string) =>

@@ -519,7 +519,7 @@ export class ProcessManager {
     const runtimeServer = serverForProfile(server, profile);
     server = runtimeServer;
     if (this.pendingOfflineOperations.has(server.id))
-      throw new Error("Há uma operação de backup em andamento para este servidor.");
+      throw new Error("Há um backup ou restauração em andamento para este servidor. Consulte o progresso antes de tentar iniciar novamente.");
     if (this.pendingStarts.has(server.id))
       throw new Error("Uma solicitação para iniciar este servidor já está em andamento.");
     const previousRequest = this.lastStartRequest.get(server.id);
