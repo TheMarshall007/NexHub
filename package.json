@@ -33,6 +33,8 @@
     "stop:windows": "powershell.exe -NoProfile -File scripts/stop.ps1",
     "status:windows": "powershell.exe -NoProfile -File scripts/status.ps1",
     "restart:windows": "powershell.exe -NoProfile -File scripts/restart.ps1",
+    "desktop:package:stable": "powershell.exe -NoProfile -File scripts/package-windows.ps1 -Channel stable",
+    "desktop:package:development": "powershell.exe -NoProfile -File scripts/package-windows.ps1 -Channel development",
     "task:install": "powershell.exe -NoProfile -File scripts/install-task.ps1",
     "task:remove": "powershell.exe -NoProfile -File scripts/remove-task.ps1",
     "web:build": "npm run web:typecheck && vite build --config web/vite.config.ts",

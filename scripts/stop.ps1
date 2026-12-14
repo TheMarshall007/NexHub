@@ -21,7 +21,12 @@ if (-not $Process) {
     exit 0
 }
 
-$NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+$BundledNodePath = Join-Path $ProjectRoot 'runtime\node.exe'
+if (Test-Path -LiteralPath $BundledNodePath -PathType Leaf) {
+    $NodePath = $BundledNodePath
+} else {
+    $NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+}
 try { $ImagePath = $Process.Path } catch { $ImagePath = $null }
 if (-not $ImagePath) { throw "Não consegui confirmar o executável do PID $ProcessId. Não encerrei o processo." }
 if (-not [string]::Equals($ImagePath, $NodePath, [System.StringComparison]::OrdinalIgnoreCase)) {

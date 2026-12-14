@@ -1,4 +1,4 @@
-import { open, readFile, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { openDatabase, migrateDatabase } from "./db/database.js";
 import { ServerRepository } from "./db/server-repository.js";
@@ -11,8 +11,38 @@ import { logger } from "./logging/logger.js";
 import { prepareServerLogFolder } from "./logging/server-logs.js";
 import { ServerService } from "./services/server-service.js";
 import { startAdminApi } from "./web/admin-api.js";
+import { registerCommands } from "./discord/register-commands.js";
 import type { Client } from "discord.js";
 import type { FastifyInstance } from "fastify";
+import { isDevelopmentFixture, seedDevelopmentFixtures } from "./services/development-fixtures.js";
+
+async function prepareChannelDataDirectory(): Promise<void> {
+  await mkdir(config.dataDir, { recursive: true });
+  const marker = path.join(config.dataDir, "nexhost-channel.txt");
+  try {
+    const current = (await readFile(marker, "utf8")).trim();
+    if (current !== config.channel)
+      throw new Error(`Esta pasta de dados pertence ao canal '${current}', não ao canal '${config.channel}'.`);
+    return;
+  } catch (error) {
+    if (error instanceof Error && !("code" in error && error.code === "ENOENT")) throw error;
+  }
+  if (config.channel === "development") {
+    try {
+      await readFile(path.join(config.dataDir, "serverdock.sqlite"));
+      throw new Error("A pasta development já contém um banco sem identificação. Escolha um DATA_DIR exclusivo.");
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+  }
+  try {
+    await writeFile(marker, `${config.channel}\n`, { flag: "wx" });
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+    const current = (await readFile(marker, "utf8")).trim();
+    if (current !== config.channel) throw new Error("A pasta de dados foi reivindicada por outro canal NexHost.");
+  }
+}
 
 async function acquireInstanceLock(): Promise<() => Promise<void>> {
   const filename = path.join(config.dataDir, "serverdock.pid");
@@ -83,15 +113,58 @@ async function acquireInstanceLock(): Promise<() => Promise<void>> {
 }
 
 async function main(): Promise<void> {
+  await prepareChannelDataDirectory();
   const database = await openDatabase();
   migrateDatabase(database);
   let releaseLock: (() => Promise<void>) | undefined;
   let client: Client | undefined;
   let adminApi: FastifyInstance | undefined;
   let notificationService: NotificationService | undefined;
+  const commandRegistration: {
+    state: "not_configured" | "pending" | "success" | "failed";
+    lastAttemptAt: string | null;
+    error: string | null;
+  } = {
+    state: config.discordToken && config.guildId && config.applicationId ? "pending" : "not_configured",
+    lastAttemptAt: null,
+    error: null,
+  };
+  let commandRegistrationPromise: Promise<void> | undefined;
+  const performDiscordRegistration = async () => {
+    if (!config.discordToken || !config.guildId || !config.applicationId) {
+      commandRegistration.state = "not_configured";
+      commandRegistration.error = "Configure as credenciais Discord no ambiente local.";
+      throw new Error(commandRegistration.error);
+    }
+    commandRegistration.state = "pending";
+    commandRegistration.lastAttemptAt = new Date().toISOString();
+    commandRegistration.error = null;
+    try {
+      await registerCommands();
+      commandRegistration.state = "success";
+    } catch (error) {
+      commandRegistration.state = "failed";
+      commandRegistration.error = "O Discord recusou o registro. Confira as credenciais da aplicação, o servidor e as permissões do bot.";
+      logger.warn("Falha ao registrar comandos Discord; NexHost continuará ativo");
+      throw error;
+    }
+  };
+  const registerDiscordCommands = () => {
+    if (commandRegistrationPromise) return commandRegistrationPromise;
+    commandRegistrationPromise = performDiscordRegistration().finally(() => {
+      commandRegistrationPromise = undefined;
+    });
+    return commandRegistrationPromise;
+  };
   try {
     releaseLock = await acquireInstanceLock();
     const repository = new ServerRepository(database);
+    await seedDevelopmentFixtures(repository);
+    if (config.channel === "development" && repository.list().some((server) => !isDevelopmentFixture(server))) {
+      throw new Error(
+        "O banco development contém cadastros que não correspondem aos servidores fixture; o NexHost não vai reconciliar nem operar esses processos.",
+      );
+    }
     for (const server of repository.list()) {
       try {
         prepareServerLogFolder(server);
@@ -120,14 +193,17 @@ async function main(): Promise<void> {
         backupService,
         notificationService,
         discordStatus: () => ({
-          configured: Boolean(config.discordToken && config.guildId),
+          configured: Boolean(config.discordToken && config.guildId && config.applicationId),
           connected: client?.isReady() ?? false,
           user: client?.user?.tag ?? null,
+          commandRegistration: { ...commandRegistration },
         }),
+        registerDiscordCommands,
       });
     }
 
     if (config.discordToken && config.guildId) {
+      void registerDiscordCommands().catch(() => undefined);
       client = createBot(repository, processManager, backupService, notificationService);
       try {
         await client.login(config.discordToken);

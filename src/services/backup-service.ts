@@ -5,6 +5,8 @@ import path from "node:path";
 import type { ServerBackupRecord, ServerBackupSummary, ServerRepository } from "../db/server-repository.js";
 import { resolveAuthorizedPath } from "../security/paths.js";
 import { createZipArchive, extractZipArchive, type ArchiveProgress } from "./backup-archive.js";
+import { config } from "../config.js";
+import { isDevelopmentFixture } from "./development-fixtures.js";
 
 export const DEFAULT_BACKUP_POLICY = { maxBackups: 2, intervalHours: 6 } as const;
 export interface BackupPolicy {
@@ -371,6 +373,8 @@ export class BackupService {
   private requireOfflineServer(serverId: string) {
     const server = this.repository.get(serverId);
     if (!server || !server.enabled) throw new Error("Servidor não encontrado ou desabilitado.");
+    if (config.channel === "development" && !isDevelopmentFixture(server))
+      throw new Error("O canal development só permite backup/restauração dos saves sintéticos incluídos no pacote.");
     if (server.state !== "OFFLINE" || this.repository.getManagedProcess(serverId)) {
       throw new Error("A operação só pode ser feita quando o servidor estiver confirmado OFFLINE.");
     }

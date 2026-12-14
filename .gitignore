@@ -10,6 +10,7 @@ coverage/
 data/
 .serena/
 .worktrees/
+release/
 logs/
 *.log
 .DS_Store

@@ -6,7 +6,15 @@ if (-not (Test-Path -LiteralPath $EntryPoint -PathType Leaf)) {
     throw 'Build ausente. Execute npm.cmd run build antes de iniciar o NexHost.'
 }
 
-$NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+$BundledNodePath = Join-Path $ProjectRoot 'runtime\node.exe'
+if (Test-Path -LiteralPath $BundledNodePath -PathType Leaf) {
+    $NodePath = $BundledNodePath
+} else {
+    $NodePath = (Get-Command node.exe -ErrorAction Stop).Source
+}
+$ConfigPath = $env:DOTENV_CONFIG_PATH
+if (-not $ConfigPath) { $ConfigPath = Join-Path $ProjectRoot '.env' }
+if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) { $env:DOTENV_CONFIG_PATH = $ConfigPath }
 $dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
 . $dataDirectoryScript
 $DataDirectory = Get-NexHostDataDirectory -ProjectRoot $ProjectRoot
