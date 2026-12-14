@@ -180,10 +180,8 @@ function ServerCard({
   onRemove,
   onPlayers,
   onMaintenance,
-  backups,
   progress,
-  onBackup,
-  onRestore,
+  onManageBackups,
   busy,
 }: {
   server: ServerItem;
@@ -192,10 +190,8 @@ function ServerCard({
   onRemove: (server: ServerItem) => void;
   onPlayers: (server: ServerItem) => void;
   onMaintenance: (server: ServerItem) => void;
-  backups: BackupSummary[];
   progress?: BackupProgress;
-  onBackup: (server: ServerItem, profileId: string) => void;
-  onRestore: (server: ServerItem, backup: BackupSummary) => void;
+  onManageBackups: (server: ServerItem) => void;
   busy: boolean;
 }) {
   const [selectedProfileId, setSelectedProfileId] = useState(server.profiles[0]?.id ?? `default-${server.id}`);
@@ -205,9 +201,6 @@ function ServerCard({
     !server.maintenance.enabled &&
     server.startBlockers.length === 0;
   const canStop = server.managed && server.supportsShutdown && ["RUNNING", "ONLINE"].includes(server.state);
-  const offline = server.state === "OFFLINE" && !server.managed;
-  const selectedProfile = server.profiles.find((profile) => profile.id === selectedProfileId) ?? server.profiles[0];
-  const selectedBackups = backups.filter((backup) => backup.profileId === selectedProfile?.id);
   return (
     <article className="server-card">
       <div className="server-card-head">
@@ -296,26 +289,10 @@ function ServerCard({
         </button>
       </div>
       <div className="backup-tools">
-        <Button disabled={!offline || busy || !selectedProfile?.saveDirectory || Boolean(progress)} onClick={() => selectedProfile && onBackup(server, selectedProfile.id)}>
-          <Archive size={14} /> Criar backup
+        <Button onClick={() => onManageBackups(server)}>
+          <Archive size={14} /> Gerenciar backups
         </Button>
-        <span>{selectedProfile?.name ?? "Mundo principal"}</span>
-      </div>
-      {progress && (
-        <div className="backup-progress" role="status" aria-live="polite">
-          <div><span>{progress.action === "backup" ? "Backup" : "Restauração"} · {progress.message ?? progress.stage}</span><strong>{progress.percent}%</strong></div>
-          <progress max={100} value={progress.percent} />
-          {progress.totalFiles > 0 && <small>{progress.filesCompleted.toLocaleString("pt-BR")} / {progress.totalFiles.toLocaleString("pt-BR")} arquivos</small>}
-        </div>
-      )}
-      <div className="backup-history">
-        <strong>Backups deste mundo ({selectedBackups.length})</strong>
-        {selectedBackups.length ? selectedBackups.map((backup) => (
-          <div className="backup-row" key={backup.id}>
-            <span>{new Date(backup.createdAt).toLocaleString("pt-BR")} · {formatBytes(backup.sizeBytes)}{backup.kind === "restore-safety" ? " · segurança" : ""}</span>
-            <Button disabled={!offline || busy || Boolean(progress)} onClick={() => onRestore(server, backup)}><RotateCcw size={13} /> Restaurar</Button>
-          </div>
-        )) : <small>Nenhum backup para este mundo.</small>}
+        {progress && <span role="status">Operação em andamento · {progress.percent}%</span>}
       </div>
       {server.startBlockers.length > 0 && (
         <div className="card-hint start-blockers" role="status">
@@ -337,6 +314,118 @@ function ServerCard({
         <ChevronRight size={14} />
       </button>
     </article>
+  );
+}
+
+function BackupManagerModal({
+  server,
+  backups,
+  progress,
+  busy,
+  loading,
+  error,
+  onClose,
+  onCreate,
+  onRestore,
+}: {
+  server: ServerItem;
+  backups: BackupSummary[];
+  progress?: BackupProgress;
+  busy: boolean;
+  loading: boolean;
+  error?: string;
+  onClose: () => void;
+  onCreate: (profileId: string) => void;
+  onRestore: (backup: BackupSummary) => void;
+}) {
+  const offline = server.state === "OFFLINE" && !server.managed;
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section className="backup-manager-modal" role="dialog" aria-modal="true" aria-labelledby="backup-manager-title">
+        <div className="modal-head">
+          <div>
+            <p className="eyebrow">BACKUPS LOCAIS · {backups.length} CÓPIAS</p>
+            <h2 id="backup-manager-title">{server.name}</h2>
+            <p className="muted">Histórico separado por mundo. Os arquivos permanecem neste computador.</p>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Fechar">
+            <X size={20} />
+          </button>
+        </div>
+        {!offline && (
+          <div className="backup-notice" role="status">
+            Para criar ou restaurar uma cópia, o servidor precisa estar confirmado OFFLINE. Estado atual: {server.state}.
+          </div>
+        )}
+        {error && <div className="inline-error">{error}</div>}
+        {loading ? (
+          <p className="empty-inline">Carregando backups…</p>
+        ) : (
+          <div className="backup-profile-list">
+            {server.profiles.map((profile) => {
+              const profileBackups = backups.filter((backup) => backup.profileId === profile.id);
+              const profileProgress = progress?.profileId === profile.id ? progress : undefined;
+              return (
+                <section className="backup-profile-group" key={profile.id}>
+                  <div className="backup-profile-head">
+                    <div>
+                      <h3>{profile.name}</h3>
+                      <small>{profileBackups.length} backup{profileBackups.length === 1 ? "" : "s"}</small>
+                    </div>
+                    <Button
+                      disabled={!offline || busy || Boolean(progress) || !profile.saveDirectory}
+                      onClick={() => onCreate(profile.id)}
+                    >
+                      <Archive size={14} /> Criar backup
+                    </Button>
+                  </div>
+                  {!profile.saveDirectory && <p className="backup-empty">Este mundo não tem diretório de save configurado.</p>}
+                  {profileProgress && (
+                    <div className="backup-progress" role="status" aria-live="polite">
+                      <div>
+                        <span>{profileProgress.action === "backup" ? "Backup" : "Restauração"} · {profileProgress.message ?? profileProgress.stage}</span>
+                        <strong>{profileProgress.percent}%</strong>
+                      </div>
+                      <progress max={100} value={profileProgress.percent} />
+                      {profileProgress.totalFiles > 0 && (
+                        <small>
+                          {profileProgress.filesCompleted.toLocaleString("pt-BR")} / {profileProgress.totalFiles.toLocaleString("pt-BR")} arquivos
+                        </small>
+                      )}
+                    </div>
+                  )}
+                  {profileBackups.length ? (
+                    <div className="backup-list">
+                      {profileBackups.map((backup) => (
+                        <div className="backup-row" key={backup.id}>
+                          <span>
+                            <strong>{new Date(backup.createdAt).toLocaleString("pt-BR")}</strong>
+                            <small>{formatBytes(backup.sizeBytes)}{backup.kind === "restore-safety" ? " · cópia de segurança" : ""}</small>
+                          </span>
+                          <Button disabled={!offline || busy || Boolean(progress)} onClick={() => onRestore(backup)}>
+                            <RotateCcw size={13} /> Restaurar
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="backup-empty">Nenhum backup registrado para este mundo.</p>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
+        <p className="backup-restore-note">Antes de substituir o mundo, o NexHost guarda uma cópia de segurança do save atual.</p>
+        <Button className="backup-manager-close" onClick={onClose}>Fechar</Button>
+      </section>
+    </div>
   );
 }
 
@@ -854,6 +943,9 @@ function App() {
   }>();
   const [logs, setLogs] = useState<Awaited<ReturnType<typeof api.logs>>>();
   const [backupState, setBackupState] = useState<Awaited<ReturnType<typeof api.backups>>>({ backups: [], progress: [] });
+  const [backupServerId, setBackupServerId] = useState<string>();
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [backupError, setBackupError] = useState<string>();
   const [page, setPage] = useState<Page>("overview");
   const [formServer, setFormServer] = useState<ServerItem | null | undefined>();
   const [toast, setToast] = useState<{ message: string; error?: boolean }>();
@@ -928,9 +1020,10 @@ function App() {
   };
   const doBackup = async (server: ServerItem, profileId: string) => {
     setBusyId(server.id);
-    const poll = window.setInterval(() => { void api.backups().then(setBackupState).catch(() => undefined); }, 900);
+    const poll = window.setInterval(() => { void api.serverBackups(server.id).then(setBackupState).catch(() => undefined); }, 900);
     try {
       await api.createBackup(server.id, profileId);
+      setBackupState(await api.serverBackups(server.id));
       await refresh();
       showToast("Backup criado.");
     } catch (error) { showToast(error, true); }
@@ -939,13 +1032,26 @@ function App() {
   const doRestore = async (server: ServerItem, backup: BackupSummary) => {
     if (!window.confirm(`Restaurar ${backup.profileName} para a cópia de ${new Date(backup.createdAt).toLocaleString("pt-BR")}? O save atual será guardado automaticamente como cópia de segurança.`)) return;
     setBusyId(server.id);
-    const poll = window.setInterval(() => { void api.backups().then(setBackupState).catch(() => undefined); }, 900);
+    const poll = window.setInterval(() => { void api.serverBackups(server.id).then(setBackupState).catch(() => undefined); }, 900);
     try {
       const result = await api.restoreBackup(server.id, backup.id);
+      setBackupState(await api.serverBackups(server.id));
       await refresh();
       showToast(result.warning ?? "Mundo restaurado; uma cópia do save anterior foi preservada.");
     } catch (error) { showToast(error, true); }
     finally { window.clearInterval(poll); setBusyId(undefined); }
+  };
+  const openBackupManager = async (server: ServerItem) => {
+    setBackupServerId(server.id);
+    setBackupLoading(true);
+    setBackupError(undefined);
+    try {
+      setBackupState(await api.serverBackups(server.id));
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBackupLoading(false);
+    }
   };
   const removeServer = async (server: ServerItem) => {
     if (!window.confirm(`Remover o cadastro “${server.name}”? O processo do jogo não será encerrado.`)) return;
@@ -1175,10 +1281,8 @@ function App() {
                         onRemove={(value) => void removeServer(value)}
                         onPlayers={(value) => void viewPlayers(value)}
                         onMaintenance={(value) => void maintenance(value)}
-                        backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
                         progress={backupState.progress.find((item) => item.serverId === server.id)}
-                        onBackup={(value, profileId) => void doBackup(value, profileId)}
-                        onRestore={(value, backup) => void doRestore(value, backup)}
+                        onManageBackups={(value) => void openBackupManager(value)}
                       />
                     ))}
                   </div>
@@ -1273,10 +1377,8 @@ function App() {
                       onRemove={(value) => void removeServer(value)}
                       onPlayers={(value) => void viewPlayers(value)}
                       onMaintenance={(value) => void maintenance(value)}
-                      backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
                       progress={backupState.progress.find((item) => item.serverId === server.id)}
-                      onBackup={(value, profileId) => void doBackup(value, profileId)}
-                      onRestore={(value, backup) => void doRestore(value, backup)}
+                      onManageBackups={(value) => void openBackupManager(value)}
                     />
                   ))}
                 </div>
@@ -1585,6 +1687,22 @@ function App() {
           </section>
         </div>
       )}
+      {backupServerId && (() => {
+        const server = servers.find((item) => item.id === backupServerId);
+        return server ? (
+          <BackupManagerModal
+            server={server}
+            backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
+            progress={backupState.progress.find((item) => item.serverId === server.id)}
+            busy={busyId === server.id}
+            loading={backupLoading}
+            error={backupError}
+            onClose={() => setBackupServerId(undefined)}
+            onCreate={(profileId) => void doBackup(server, profileId)}
+            onRestore={(backup) => void doRestore(server, backup)}
+          />
+        ) : null;
+      })()}
       {toast && (
         <div className={`toast ${toast.error ? "toast-error" : ""}`}>
           <span>{toast.error ? <X size={16} /> : <Check size={16} />}</span>

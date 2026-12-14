@@ -29,6 +29,17 @@ export interface ServerBackupSummary extends Omit<ServerBackupRecord, "archivePa
   profileName: string;
 }
 
+export interface DiscordStartRequestRecord {
+  id: string;
+  serverId: string;
+  profileId: string;
+  requesterId: string;
+  state: "pending" | "starting" | "online" | "failed" | "unconfirmed";
+  reason: string | null;
+  requestedAt: string;
+  completedAt: string | null;
+}
+
 type DbRow = {
   id: string;
   name: string;
@@ -637,6 +648,78 @@ export class ServerRepository {
     return row !== undefined;
   }
 
+  createDiscordStartRequest(request: Pick<DiscordStartRequestRecord, "id" | "serverId" | "profileId" | "requesterId">): void {
+    this.database
+      .prepare(
+        `INSERT INTO discord_start_requests
+         (id, server_id, profile_id, requester_id, state, requested_at)
+         VALUES (?, ?, ?, ?, 'pending', ?)`,
+      )
+      .run(request.id, request.serverId, request.profileId, request.requesterId, new Date().toISOString());
+  }
+
+  getPendingDiscordStartRequest(serverId: string): DiscordStartRequestRecord | undefined {
+    const row = this.database
+      .prepare(
+        `SELECT id, server_id, profile_id, requester_id, state, reason, requested_at, completed_at
+         FROM discord_start_requests WHERE server_id = ? AND state IN ('pending', 'starting', 'unconfirmed')
+         ORDER BY requested_at DESC LIMIT 1`,
+      )
+      .get(serverId) as DiscordStartRequestRow | undefined;
+    return row ? mapDiscordStartRequest(row) : undefined;
+  }
+
+  getDiscordStartRequest(id: string): DiscordStartRequestRecord | undefined {
+    const row = this.database
+      .prepare(
+        "SELECT id, server_id, profile_id, requester_id, state, reason, requested_at, completed_at FROM discord_start_requests WHERE id = ?",
+      )
+      .get(id) as DiscordStartRequestRow | undefined;
+    return row ? mapDiscordStartRequest(row) : undefined;
+  }
+
+  listPendingDiscordStartRequests(): DiscordStartRequestRecord[] {
+    return (
+      this.database
+        .prepare(
+          `SELECT id, server_id, profile_id, requester_id, state, reason, requested_at, completed_at
+           FROM discord_start_requests WHERE state IN ('pending', 'starting', 'unconfirmed') ORDER BY requested_at`,
+        )
+        .all() as DiscordStartRequestRow[]
+    ).map(mapDiscordStartRequest);
+  }
+
+  markDiscordStartRequestStarting(id: string): boolean {
+    return this.database
+      .prepare("UPDATE discord_start_requests SET state = 'starting', reason = NULL WHERE id = ? AND state IN ('pending', 'unconfirmed')")
+      .run(id).changes === 1;
+  }
+
+  markDiscordStartRequestUnconfirmed(id: string, reason: string): boolean {
+    return this.database
+      .prepare("UPDATE discord_start_requests SET state = 'unconfirmed', reason = ? WHERE id = ? AND state IN ('pending', 'starting')")
+      .run(reason, id).changes === 1;
+  }
+
+  completeDiscordStartRequest(
+    id: string,
+    state: Extract<DiscordStartRequestRecord["state"], "online" | "failed" | "unconfirmed">,
+    reason: string | null,
+  ): boolean {
+    return this.database
+      .prepare(
+        `UPDATE discord_start_requests SET state = ?, reason = ?, completed_at = ?
+         WHERE id = ? AND state IN ('pending', 'starting', 'unconfirmed')`,
+      )
+      .run(state, reason, new Date().toISOString(), id).changes === 1;
+  }
+
+  pruneDiscordStartRequests(olderThan: Date): number {
+    return this.database
+      .prepare("DELETE FROM discord_start_requests WHERE completed_at IS NOT NULL AND completed_at < ?")
+      .run(olderThan.toISOString()).changes;
+  }
+
   clearManagedProcess(serverId: string): void {
     this.database.prepare("DELETE FROM managed_processes WHERE server_id = ?").run(serverId);
   }
@@ -653,4 +736,28 @@ export class ServerRepository {
       .get(serverId) as { started_at: string; stopped_at: string | null } | undefined;
     return row ? { startedAt: row.started_at, stoppedAt: row.stopped_at } : undefined;
   }
+}
+
+type DiscordStartRequestRow = {
+  id: string;
+  server_id: string;
+  profile_id: string;
+  requester_id: string;
+  state: DiscordStartRequestRecord["state"];
+  reason: string | null;
+  requested_at: string;
+  completed_at: string | null;
+};
+
+function mapDiscordStartRequest(row: DiscordStartRequestRow): DiscordStartRequestRecord {
+  return {
+    id: row.id,
+    serverId: row.server_id,
+    profileId: row.profile_id,
+    requesterId: row.requester_id,
+    state: row.state,
+    reason: row.reason,
+    requestedAt: row.requested_at,
+    completedAt: row.completed_at,
+  };
 }

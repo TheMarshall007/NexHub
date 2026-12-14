@@ -20,6 +20,8 @@ import { config } from "../config.js";
 import { logger } from "../logging/logger.js";
 import { getHostSnapshot } from "../host/resources.js";
 import { IdleShutdownService } from "../services/idle-shutdown.js";
+import { DiscordStartNotificationService } from "../services/discord-start-notifications.js";
+import { profileForServer } from "../services/server-profiles.js";
 import { createServerDashboardEmbed } from "./server-dashboard.js";
 
 let lastPanelFingerprint: string | undefined;
@@ -112,6 +114,34 @@ function formatRestoreResult(result: Awaited<ReturnType<BackupService["restore"]
   return `Mundo **${result.backup.profileName}** restaurado. O servidor permaneceu offline.${safety}${result.warning ? ` ${result.warning}` : ""}`;
 }
 
+async function startFromDiscord(
+  repository: ServerRepository,
+  processManager: ProcessManager,
+  notifications: DiscordStartNotificationService,
+  server: ServerRecord,
+  profileId: string | undefined,
+  requesterId: string,
+  editOriginal: (content: string) => Promise<void>,
+): Promise<void> {
+  const profile = profileForServer(server, profileId);
+  const requestId = notifications.createRequest(server.id, profile.id, requesterId, editOriginal);
+  await notifications.sendAccepted(requestId);
+  try {
+    await processManager.start(server, requesterId, profile.id);
+  } catch (error) {
+    await notifications.failRequest(
+      requestId,
+      error instanceof Error ? error.message : "Falha ao iniciar o servidor.",
+    );
+    return;
+  }
+  await notifications.reconcileRequest(requestId);
+  repository.audit("discord.server.start.request-processed", server.id, requesterId, {
+    requestId,
+    profileId: profile.id,
+  });
+}
+
 export function createBot(
   repository: ServerRepository,
   processManager: ProcessManager,
@@ -126,9 +156,14 @@ export function createBot(
     if (channel?.isTextBased() && "send" in channel)
       await channel.send({ content: message, allowedMentions: { parse: [] } });
   });
+  const startNotifications = new DiscordStartNotificationService(repository, processManager, async (userId, content) => {
+    const user = await client.users.fetch(userId);
+    await user.send({ content, allowedMentions: { parse: [] } });
+  });
 
   client.once(Events.ClientReady, (readyClient) => {
     logger.info({ user: readyClient.user.tag }, "NexHost conectado ao Discord");
+    void startNotifications.reconcilePending();
     setInterval(
       () =>
         void idleShutdown
@@ -357,9 +392,9 @@ export function createBot(
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
-          await processManager.start(server, interaction.user.id, profileId);
-          const updated = repository.get(id);
-          await interaction.editReply(`Solicitação processada. Estado atual: **${updated?.state ?? "UNKNOWN"}**.`);
+          await startFromDiscord(repository, processManager, startNotifications, server, profileId, interaction.user.id, async (content) => {
+            await interaction.editReply({ content, allowedMentions: { parse: [] } });
+          });
         } catch (error) {
           await interaction.editReply(error instanceof Error ? error.message : "Falha ao iniciar o servidor.");
         }
@@ -423,10 +458,9 @@ export function createBot(
       try {
         const profile = server.profiles.find((item) => item.id === profileId)!;
         if (action === "start") {
-          await processManager.start(server, interaction.user.id, profile.id);
-          await interaction.editReply(
-            `Solicitação processada para **${profile.name}**. Estado: **${repository.get(server.id)?.state ?? "UNKNOWN"}**.`,
-          );
+          await startFromDiscord(repository, processManager, startNotifications, server, profile.id, interaction.user.id, async (content) => {
+            await interaction.editReply({ content, allowedMentions: { parse: [] } });
+          });
         } else {
           let lastProgressUpdate = 0;
           let progressUpdates = Promise.resolve();
@@ -597,10 +631,9 @@ export function createBot(
       }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
-        await processManager.start(server, interaction.user.id);
-        await interaction.editReply(
-          `Solicitação processada. Estado atual: **${repository.get(server.id)?.state ?? "UNKNOWN"}**.`,
-        );
+        await startFromDiscord(repository, processManager, startNotifications, server, undefined, interaction.user.id, async (content) => {
+          await interaction.editReply({ content, allowedMentions: { parse: [] } });
+        });
       } catch (error) {
         await interaction.editReply(error instanceof Error ? error.message : "Falha ao iniciar o servidor.");
       }

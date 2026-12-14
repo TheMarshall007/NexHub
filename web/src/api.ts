@@ -169,6 +169,8 @@ export const api = {
   players: (id: string) =>
     request<{ players: string[] | null; supported: boolean }>(`/api/servers/${encodeURIComponent(id)}/players`),
   backups: () => request<BackupState>("/api/backups"),
+  serverBackups: (serverId: string) =>
+    request<BackupState>("/api/servers/" + encodeURIComponent(serverId) + "/backups"),
   createBackup: (serverId: string, profileId: string) =>
     request<{ backup: BackupSummary; removedOlderBackups: number; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups`,

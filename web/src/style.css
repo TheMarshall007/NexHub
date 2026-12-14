@@ -727,6 +727,98 @@ textarea:focus-visible {
   margin-bottom: 7px;
   font-size: 9px;
 }
+.backup-manager-modal {
+  width: min(780px, 100%);
+  max-height: min(90vh, 900px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 20px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.backup-manager-modal .modal-head {
+  flex: none;
+  margin: 0 -20px 12px;
+  padding: 17px 20px 13px;
+}
+.backup-manager-modal .modal-head .muted {
+  margin: 5px 0 0;
+  font-size: 11px;
+}
+.backup-profile-list {
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  gap: 12px;
+  padding-right: 3px;
+}
+.backup-profile-group {
+  padding: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.backup-profile-head,
+.backup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.backup-profile-head h3 {
+  margin: 0 0 3px;
+  font-size: 13px;
+}
+.backup-profile-head small,
+.backup-row small {
+  color: var(--subtle);
+  font-size: 10px;
+}
+.backup-list {
+  margin-top: 10px;
+}
+.backup-row {
+  padding: 9px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.backup-row > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+}
+.backup-row > span strong {
+  color: var(--text);
+  font-size: 11px;
+}
+.backup-empty {
+  margin: 10px 0 0;
+  color: var(--subtle);
+  font-size: 11px;
+}
+.backup-notice,
+.backup-restore-note {
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 9%, transparent);
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.backup-restore-note {
+  flex: none;
+  margin: 12px 0 8px;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+.backup-manager-close {
+  flex: none;
+  align-self: flex-end;
+}
 .backup-row {
   padding: 5px 0;
   border-top: 1px solid var(--border-soft);

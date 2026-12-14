@@ -67,6 +67,8 @@ interface ManagedProcess {
   child?: ChildProcess;
 }
 
+type ServerStateListener = (serverId: string, state: ServerState) => void;
+
 export class ProcessManager {
   private readonly processes = new Map<string, ManagedProcess>();
   private readonly reconciliationBlockers = new Map<string, string>();
@@ -77,6 +79,7 @@ export class ProcessManager {
   private readonly pendingStops = new Set<string>();
   private readonly pendingOfflineOperations = new Set<string>();
   private readonly lastStartRequest = new Map<string, number>();
+  private readonly stateListeners = new Set<ServerStateListener>();
   private readonly adapters = new Map<string, GameAdapter>([
     ["generic", new GenericGameAdapter()],
     ["project-zomboid", new ProjectZomboidAdapter()],
@@ -94,6 +97,11 @@ export class ProcessManager {
     this.processInspector = options.processInspector ?? inspectProcesses;
     this.portProbe = options.portProbe ?? probeLocalPort;
     this.logDataDirectory = options.logDataDirectory ?? config.dataDir;
+  }
+
+  subscribeStateChanges(listener: ServerStateListener): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
   }
 
   isManaged(id: string): boolean {
@@ -842,6 +850,15 @@ export class ProcessManager {
       reconciledProcess && current === "OFFLINE" && (next === "RUNNING" || next === "ONLINE");
     if (current && current !== next && !adoptingVerifiedProcess) assertTransition(current, next);
     this.repository.setState(id, next);
+    if (current !== next) {
+      for (const listener of this.stateListeners) {
+        try {
+          listener(id, next);
+        } catch (error) {
+          logger.warn({ serverId: id, state: next, err: error }, "Server state listener failed");
+        }
+      }
+    }
   }
 
   private async waitForEnshroudedPid(child: ChildProcess, server: ServerRecord, timeoutMs: number): Promise<number> {

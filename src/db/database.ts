@@ -368,6 +368,53 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(12)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        CREATE TABLE discord_start_requests (
+          id TEXT PRIMARY KEY,
+          server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+          profile_id TEXT NOT NULL,
+          requester_id TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('pending', 'starting', 'online', 'failed', 'unconfirmed')),
+          reason TEXT,
+          requested_at TEXT NOT NULL,
+          completed_at TEXT,
+          FOREIGN KEY (server_id, profile_id) REFERENCES server_profiles(server_id, id) ON DELETE RESTRICT
+        ) STRICT;
+        CREATE UNIQUE INDEX discord_start_requests_one_pending_server_idx
+          ON discord_start_requests(server_id) WHERE state IN ('pending', 'starting');
+        CREATE INDEX discord_start_requests_requested_idx ON discord_start_requests(requested_at);
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (12, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(13)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        DROP INDEX IF EXISTS discord_start_requests_one_pending_server_idx;
+        CREATE UNIQUE INDEX discord_start_requests_one_pending_server_idx
+          ON discord_start_requests(server_id) WHERE state IN ('pending', 'starting', 'unconfirmed');
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (13, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

@@ -126,4 +126,39 @@ describe("SQLite server persistence", () => {
     });
     expect(servers.get("worlds-server")?.profiles.map((profile) => profile.id)).toEqual(["old-world", "new-world"]);
   });
+
+  it("persists Discord start requests through terminal delivery states", () => {
+    const servers = repository();
+    servers.add({
+      id: "discord-start-server",
+      name: "Discord fixture",
+      game: "Fixture",
+      adapter: "generic",
+      executablePath: "C:\\fake\\server.exe",
+      workingDirectory: "C:\\fake",
+    });
+    const request = {
+      id: "request-1",
+      serverId: "discord-start-server",
+      profileId: "default-discord-start-server",
+      requesterId: "discord-user",
+    };
+
+    servers.createDiscordStartRequest(request);
+    expect(servers.getPendingDiscordStartRequest(request.serverId)).toMatchObject({
+      id: request.id,
+      state: "pending",
+      requesterId: request.requesterId,
+    });
+    expect(servers.markDiscordStartRequestStarting(request.id)).toBe(true);
+    expect(servers.markDiscordStartRequestStarting(request.id)).toBe(false);
+    expect(servers.completeDiscordStartRequest(request.id, "online", null)).toBe(true);
+    expect(servers.completeDiscordStartRequest(request.id, "failed", "late failure")).toBe(false);
+    expect(servers.getDiscordStartRequest(request.id)).toMatchObject({
+      state: "online",
+      reason: null,
+      completedAt: expect.any(String),
+    });
+    expect(servers.getPendingDiscordStartRequest(request.serverId)).toBeUndefined();
+  });
 });
