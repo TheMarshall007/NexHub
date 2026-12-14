@@ -6,8 +6,13 @@ import type { ServerBackupRecord, ServerBackupSummary, ServerRepository } from "
 import { resolveAuthorizedPath } from "../security/paths.js";
 import { createZipArchive, extractZipArchive, type ArchiveProgress } from "./backup-archive.js";
 
-const MINIMUM_INTERVAL_MS = 6 * 60 * 60 * 1000;
-const MAX_BACKUPS_PER_PROFILE = 2;
+export const DEFAULT_BACKUP_POLICY = { maxBackups: 2, intervalHours: 6 } as const;
+export interface BackupPolicy { maxBackups: number; intervalHours: number; }
+export interface BackupProfileState extends BackupPolicy {
+  profileId: string;
+  cooldownRemainingMs: number;
+  cooldownBypassAvailable: boolean;
+}
 
 export type BackupOperationStage =
   | "preparing"
@@ -107,6 +112,50 @@ export class BackupService {
       sha256: item.sha256,
       kind: item.kind ?? "manual",
     }));
+  }
+
+  listProfileStates(serverId: string): BackupProfileState[] {
+    const server = this.repository.get(serverId);
+    if (!server) return [];
+    return server.profiles.map((profile) => {
+      const policy = this.getPolicy(profile.id);
+      const previous = this.repository.listBackups(profile.id).find((item) => item.kind !== "restore-safety");
+      const remaining = previous && policy.intervalHours > 0
+        ? Math.max(0, policy.intervalHours * 60 * 60 * 1000 - (this.now().getTime() - Date.parse(previous.createdAt)))
+        : 0;
+      return { profileId: profile.id, ...policy, cooldownRemainingMs: remaining,
+        cooldownBypassAvailable: this.repository.getSetting<boolean>(this.bypassKey(profile.id)) ?? false };
+    });
+  }
+
+  setPolicy(profileId: string, policy: BackupPolicy): BackupProfileState {
+    if (!Number.isInteger(policy.maxBackups) || policy.maxBackups < 2 || policy.maxBackups > 50) throw new Error("A quantidade deve ficar entre 2 e 50 backups.");
+    if (!Number.isInteger(policy.intervalHours) || policy.intervalHours < 0 || policy.intervalHours > 168) throw new Error("O intervalo deve ficar entre 0 e 168 horas.");
+    this.repository.setSetting(this.policyKey(profileId), policy);
+    return this.listProfileStatesForProfile(profileId);
+  }
+
+  grantCooldownBypass(profileId: string): BackupProfileState {
+    if (!this.repository.getSetting<boolean>(this.bypassKey(profileId))) this.repository.setSetting(this.bypassKey(profileId), true);
+    return this.listProfileStatesForProfile(profileId);
+  }
+
+  private listProfileStatesForProfile(profileId: string): BackupProfileState {
+    const profile = this.repository.list().flatMap((server) => server.profiles).find((item) => item.id === profileId);
+    if (!profile) throw new Error("Mundo não encontrado.");
+    const policy = this.getPolicy(profileId);
+    const previous = this.repository.listBackups(profileId).find((item) => item.kind !== "restore-safety");
+    const remaining = previous && policy.intervalHours > 0
+      ? Math.max(0, policy.intervalHours * 60 * 60 * 1000 - (this.now().getTime() - Date.parse(previous.createdAt))) : 0;
+    return { profileId, ...policy, cooldownRemainingMs: remaining,
+      cooldownBypassAvailable: this.repository.getSetting<boolean>(this.bypassKey(profileId)) ?? false };
+  }
+
+  private policyKey(profileId: string): string { return `backup-policy:${profileId}`; }
+  private bypassKey(profileId: string): string { return `backup-cooldown-bypass:${profileId}`; }
+  private getPolicy(profileId: string): BackupPolicy {
+    const saved = this.repository.getSetting<BackupPolicy>(this.policyKey(profileId));
+    return { ...DEFAULT_BACKUP_POLICY, ...(saved ?? {}) };
   }
 
   async create(
@@ -290,8 +339,10 @@ export class BackupService {
 
     const previous = this.repository.listBackups(profileId).find((item) => item.kind !== "restore-safety");
     const now = this.now();
-    if (options.checkCooldown && previous) {
-      const remaining = MINIMUM_INTERVAL_MS - (now.getTime() - Date.parse(previous.createdAt));
+    const policy = this.getPolicy(profileId);
+    const bypassAvailable = this.repository.getSetting<boolean>(this.bypassKey(profileId)) ?? false;
+    if (options.checkCooldown && previous && policy.intervalHours > 0 && !bypassAvailable) {
+      const remaining = policy.intervalHours * 60 * 60 * 1000 - (now.getTime() - Date.parse(previous.createdAt));
       if (remaining > 0) {
         const hours = Math.ceil(remaining / (60 * 60 * 1000));
         throw new Error(`Este mundo já recebeu backup recentemente. Tente novamente em aproximadamente ${hours} hora(s).`);
@@ -339,6 +390,7 @@ export class BackupService {
       };
       this.repository.addBackup(backup);
       persisted = true;
+      if (options.checkCooldown && bypassAvailable) this.repository.setSetting(this.bypassKey(profileId), false);
       try {
         this.repository.audit("server.backup.created", serverId, actorId, {
           profileId,
@@ -407,9 +459,10 @@ export class BackupService {
 
   private async prune(profileId: string, protectedIds: readonly string[] = []): Promise<{ removed: number; warning?: string }> {
     const backups = this.repository.listBackups(profileId);
-    const keep = new Set(protectedIds.slice(0, MAX_BACKUPS_PER_PROFILE));
+    const maximum = this.getPolicy(profileId).maxBackups;
+    const keep = new Set(protectedIds.slice(0, maximum));
     for (const backup of backups) {
-      if (keep.size >= MAX_BACKUPS_PER_PROFILE) break;
+      if (keep.size >= maximum) break;
       keep.add(backup.id);
     }
     const expired = backups.filter((backup) => !keep.has(backup.id));

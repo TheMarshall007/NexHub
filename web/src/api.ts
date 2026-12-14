@@ -106,6 +106,15 @@ export interface BackupProgress {
 export interface BackupState {
   backups: BackupSummary[];
   progress: BackupProgress[];
+  policies?: BackupProfileState[];
+}
+
+export interface BackupProfileState {
+  profileId: string;
+  maxBackups: number;
+  intervalHours: number;
+  cooldownRemainingMs: number;
+  cooldownBypassAvailable: boolean;
 }
 
 let csrfToken: string | undefined;
@@ -171,6 +180,14 @@ export const api = {
   backups: () => request<BackupState>("/api/backups"),
   serverBackups: (serverId: string) =>
     request<BackupState>("/api/servers/" + encodeURIComponent(serverId) + "/backups"),
+  setBackupPolicy: (serverId: string, profileId: string, policy: { maxBackups: number; intervalHours: number }) =>
+    request<{ policy: BackupProfileState }>(`/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}`, {
+      method: "PUT", body: JSON.stringify(policy),
+    }),
+  resetBackupCooldown: (serverId: string, profileId: string) =>
+    request<{ policy: BackupProfileState }>(`/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}/reset-cooldown`, {
+      method: "POST", body: "{}",
+    }),
   createBackup: (serverId: string, profileId: string) =>
     request<{ backup: BackupSummary; removedOlderBackups: number; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups`,

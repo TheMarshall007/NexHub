@@ -93,6 +93,46 @@ describe("save backups", () => {
     expect(await readFile(third.backup.archivePath)).toHaveLength(32);
   });
 
+  it("uses per-world retention settings and applies reductions on the next backup", async () => {
+    const { repository, service, setTime } = await fixture();
+    expect(service.listProfileStates("world-test")[0]).toMatchObject({ maxBackups: 2, intervalHours: 6 });
+    service.setPolicy("world-main", { maxBackups: 3, intervalHours: 0 });
+    await service.create("world-test", "world-main", "manager");
+    setTime(new Date("2026-12-13T12:01:00.000Z"));
+    await service.create("world-test", "world-main", "manager");
+    setTime(new Date("2026-12-13T12:02:00.000Z"));
+    await service.create("world-test", "world-main", "manager");
+    expect(repository.listBackups("world-main")).toHaveLength(3);
+
+    service.setPolicy("world-main", { maxBackups: 2, intervalHours: 0 });
+    expect(repository.listBackups("world-main")).toHaveLength(3);
+    setTime(new Date("2026-12-13T12:03:00.000Z"));
+    const next = await service.create("world-test", "world-main", "manager");
+    expect(next.removedOlderBackups).toBe(2);
+    expect(repository.listBackups("world-main")).toHaveLength(2);
+  });
+
+  it("keeps a one-time cooldown release after a failed backup and consumes it on success", async () => {
+    const { repository, service, saves } = await fixture();
+    await service.create("world-test", "world-main", "manager");
+    service.grantCooldownBypass("world-main");
+    const broken = new BackupService(repository, {
+      dataDirectory: path.join(path.dirname(saves), "failed-data"),
+      allowedRoots: [path.dirname(saves)],
+      createArchive: async () => { throw new Error("archive failed"); },
+    });
+    await expect(broken.create("world-test", "world-main", "manager")).rejects.toThrow("archive failed");
+    expect(service.listProfileStates("world-test")[0].cooldownBypassAvailable).toBe(true);
+    await service.create("world-test", "world-main", "manager");
+    expect(service.listProfileStates("world-test")[0].cooldownBypassAvailable).toBe(false);
+  });
+
+  it("rejects policy values outside the supported range", async () => {
+    const { service } = await fixture();
+    expect(() => service.setPolicy("world-main", { maxBackups: 1, intervalHours: 6 })).toThrow("entre 2 e 50");
+    expect(() => service.setPolicy("world-main", { maxBackups: 2, intervalHours: 169 })).toThrow("entre 0 e 168");
+  });
+
   it("does not register a backup if archive creation fails", async () => {
     const { repository, saves } = await fixture();
     const broken = new BackupService(repository, {
