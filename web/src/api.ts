@@ -109,6 +109,23 @@ export interface BackupState {
   policies?: BackupProfileState[];
 }
 
+export interface NotificationItem {
+  id: number;
+  operationId: string;
+  serverId: string | null;
+  serverName: string;
+  profileName: string | null;
+  action: string;
+  source: "web" | "discord" | "system";
+  actor: string;
+  status: "pending" | "success" | "failed" | "unconfirmed" | "warning" | "info";
+  message: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+  readAt: string | null;
+}
+
 export interface BackupProfileState {
   profileId: string;
   maxBackups: number;
@@ -120,7 +137,10 @@ export interface BackupProfileState {
 let csrfToken: string | undefined;
 
 export class ApiError extends Error {
-  constructor(message: string, readonly operationProgress?: BackupProgress) {
+  constructor(
+    message: string,
+    readonly operationProgress?: BackupProgress,
+  ) {
     super(message);
     this.name = "ApiError";
   }
@@ -134,8 +154,12 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && csrfToken) headers.set("x-csrf-token", csrfToken);
   const response = await fetch(url, { ...init, headers, credentials: "same-origin" });
   if (response.status === 204) return undefined as T;
-  const result = (await response.json().catch(() => ({}))) as T & { error?: string; operationProgress?: BackupProgress };
-  if (!response.ok) throw new ApiError(result.error ?? `Request failed (${response.status}).`, result.operationProgress);
+  const result = (await response.json().catch(() => ({}))) as T & {
+    error?: string;
+    operationProgress?: BackupProgress;
+  };
+  if (!response.ok)
+    throw new ApiError(result.error ?? `Request failed (${response.status}).`, result.operationProgress);
   return result;
 }
 
@@ -189,13 +213,21 @@ export const api = {
   serverBackups: (serverId: string) =>
     request<BackupState>("/api/servers/" + encodeURIComponent(serverId) + "/backups"),
   setBackupPolicy: (serverId: string, profileId: string, policy: { maxBackups: number; intervalHours: number }) =>
-    request<{ policy: BackupProfileState }>(`/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}`, {
-      method: "PUT", body: JSON.stringify(policy),
-    }),
+    request<{ policy: BackupProfileState }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(policy),
+      },
+    ),
   resetBackupCooldown: (serverId: string, profileId: string) =>
-    request<{ policy: BackupProfileState }>(`/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}/reset-cooldown`, {
-      method: "POST", body: "{}",
-    }),
+    request<{ policy: BackupProfileState }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/policies/${encodeURIComponent(profileId)}/reset-cooldown`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
   createBackup: (serverId: string, profileId: string) =>
     request<{ backup: BackupSummary; removedOlderBackups: number; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups`,
@@ -225,6 +257,14 @@ export const api = {
         startReason: string;
       }[];
     }>("/api/logs"),
+  notifications: (before?: number) =>
+    request<{ notifications: NotificationItem[]; unreadCount: number; hasMore: boolean }>(
+      `/api/notifications?limit=100${before ? `&before=${before}` : ""}`,
+    ),
+  markNotificationRead: (id: number) =>
+    request<{ unreadCount: number }>(`/api/notifications/${id}/read`, { method: "PATCH", body: "{}" }),
+  markAllNotificationsRead: () =>
+    request<{ markedRead: number; unreadCount: number }>("/api/notifications/read-all", { method: "POST", body: "{}" }),
   root: (action: "add" | "remove", path: string) =>
     request<{ allowedRoots: string[] }>("/api/settings/roots", {
       method: "POST",

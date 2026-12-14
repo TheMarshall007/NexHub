@@ -38,7 +38,9 @@ async function fixture(makeBackupService?: (repository: ServerRepository) => Bac
   const repository = new ServerRepository(database);
   const service = new ServerService(repository, [path.resolve("tests/fixtures")]);
   const processManager = new ProcessManager(repository, { processInspector: async () => [] });
-  const backupService = makeBackupService?.(repository) ?? new BackupService(repository, { dataDirectory: os.tmpdir(), allowedRoots: [path.resolve("tests/fixtures")] });
+  const backupService =
+    makeBackupService?.(repository) ??
+    new BackupService(repository, { dataDirectory: os.tmpdir(), allowedRoots: [path.resolve("tests/fixtures")] });
   const app = await buildAdminApi({
     repository,
     service,
@@ -67,6 +69,37 @@ async function authenticated(app: Awaited<ReturnType<typeof buildAdminApi>>) {
 }
 
 describe("local admin authentication and API security", () => {
+  it("lists notifications and protects read mutations with the admin session and CSRF", async () => {
+    const { app, repository } = await fixture();
+    const operationId = "notification-fixture";
+    repository.createNotification({
+      operationId,
+      serverId: null,
+      serverName: "Fixture Server",
+      profileName: "World One",
+      action: "start",
+      source: "web",
+      actor: "Administrador local",
+      status: "pending",
+      message: "Solicitação recebida.",
+    });
+    try {
+      expect((await app.inject({ method: "GET", url: "/api/notifications", headers: { host } })).statusCode).toBe(401);
+      const session = await authenticated(app);
+      const headers = { host, origin, cookie: session.cookie, "x-csrf-token": session.csrf };
+      const listed = await app.inject({ method: "GET", url: "/api/notifications", headers });
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json<{ unreadCount: number; notifications: { operationId: string }[] }>()).toMatchObject({
+        unreadCount: 1,
+        notifications: [{ operationId }],
+      });
+      expect((await app.inject({ method: "PATCH", url: "/api/notifications/1/read", headers })).statusCode).toBe(200);
+      expect(repository.countUnreadNotifications()).toBe(0);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("returns active backup progress when a web start is blocked", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "nexhost-operation-progress-"));
     roots.add(directory);
@@ -74,9 +107,13 @@ describe("local admin authentication and API security", () => {
     await mkdir(saveDirectory, { recursive: true });
     await writeFile(path.join(saveDirectory, "map.bin"), "fixture world");
     let markArchiveEntered!: () => void;
-    const archiveEntered = new Promise<void>((resolve) => { markArchiveEntered = resolve; });
+    const archiveEntered = new Promise<void>((resolve) => {
+      markArchiveEntered = resolve;
+    });
     let releaseArchive!: () => void;
-    const archiveGate = new Promise<void>((resolve) => { releaseArchive = resolve; });
+    const archiveGate = new Promise<void>((resolve) => {
+      releaseArchive = resolve;
+    });
     let backupService!: BackupService;
     const { app, repository, processManager } = await fixture((repo) => {
       backupService = new BackupService(repo, {
@@ -98,9 +135,20 @@ describe("local admin authentication and API security", () => {
       executablePath: path.join(directory, "server.exe"),
       workingDirectory: directory,
       saveDirectory,
-      profiles: [{ id: "world-main", name: "Main World", executablePath: path.join(directory, "server.exe"), workingDirectory: directory, saveDirectory, args: [] }],
+      profiles: [
+        {
+          id: "world-main",
+          name: "Main World",
+          executablePath: path.join(directory, "server.exe"),
+          workingDirectory: directory,
+          saveDirectory,
+          args: [],
+        },
+      ],
     });
-    const operation = processManager.withOfflineServerLock("progress-server", () => backupService.create("progress-server", "world-main", "tester"));
+    const operation = processManager.withOfflineServerLock("progress-server", () =>
+      backupService.create("progress-server", "world-main", "tester"),
+    );
     try {
       await archiveEntered;
       const session = await authenticated(app);
@@ -109,10 +157,16 @@ describe("local admin authentication and API security", () => {
       expect(progressResponse.json<{ progress: { serverId: string; action: string }[] }>().progress).toEqual([
         expect.objectContaining({ serverId: "progress-server", action: "backup" }),
       ]);
-      const blocked = await app.inject({ method: "POST", url: "/api/servers/progress-server/start", headers, payload: {} });
+      const blocked = await app.inject({
+        method: "POST",
+        url: "/api/servers/progress-server/start",
+        headers,
+        payload: {},
+      });
       expect(blocked.statusCode).toBe(409);
-      expect(blocked.json<{ operationProgress: { profileName: string; state: string } }>().operationProgress)
-        .toMatchObject({ profileName: "Main World", state: "running" });
+      expect(
+        blocked.json<{ operationProgress: { profileName: string; state: string } }>().operationProgress,
+      ).toMatchObject({ profileName: "Main World", state: "running" });
     } finally {
       releaseArchive();
       await operation;
@@ -149,7 +203,9 @@ describe("local admin authentication and API security", () => {
           .statusCode,
       ).toBe(403);
       expect((await app.inject({ method: "GET", url: "/api/servers", headers: { host } })).statusCode).toBe(401);
-      expect((await app.inject({ method: "GET", url: "/api/operations/progress", headers: { host } })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: "/api/operations/progress", headers: { host } })).statusCode).toBe(
+        401,
+      );
       const preflight = await app.inject({ method: "GET", url: "/api/auth/csrf", headers: { host } });
       const response = await app.inject({
         method: "POST",

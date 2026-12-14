@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   Activity,
   Archive,
+  Bell,
   ArrowDownToLine,
   ArrowUpRight,
   Check,
@@ -40,10 +41,22 @@ import {
 import { serverConfigSchema, type ServerConfig } from "../../src/domain/server.js";
 import { parseEnshroudedConfig } from "../../src/adapters/enshrouded-config.js";
 import { formatDuration, getProgressTiming } from "../../src/domain/progress-timing.js";
-import { api, authStatus, login, logout, ApiError, type BackupProfileState, type BackupProgress, type BackupSummary, type Overview, type ServerItem } from "./api";
+import {
+  api,
+  authStatus,
+  login,
+  logout,
+  ApiError,
+  type BackupProfileState,
+  type BackupProgress,
+  type BackupSummary,
+  type NotificationItem,
+  type Overview,
+  type ServerItem,
+} from "./api";
 import { groupBackupsByProfile } from "./backup-groups";
 
-type Page = "overview" | "servers" | "settings" | "discord" | "logs";
+type Page = "overview" | "servers" | "settings" | "discord" | "notifications" | "logs";
 type FormInput = z.input<typeof serverConfigSchema>;
 
 const nav: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
@@ -51,6 +64,7 @@ const nav: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "servers", label: "Servidores", icon: Server },
   { id: "settings", label: "Configurações", icon: Settings2 },
   { id: "discord", label: "Discord", icon: Gamepad2 },
+  { id: "notifications", label: "Notificações", icon: Bell },
   { id: "logs", label: "Logs e auditoria", icon: FileClock },
 ];
 
@@ -178,17 +192,25 @@ function MetricCard({
 function BackupProgressStatus({ progress }: { progress: BackupProgress }) {
   const timing = getProgressTiming(progress);
   const action = progress.action === "backup" ? "backup" : "restauração";
-  const files = progress.totalFiles > 0
-    ? ` · ${progress.filesCompleted.toLocaleString("pt-BR")}/${progress.totalFiles.toLocaleString("pt-BR")} arquivos`
-    : "";
-  const eta = timing.estimatedRemainingSeconds === undefined
-    ? ""
-    : ` · estimativa de ${formatDuration(timing.estimatedRemainingSeconds)} restantes`;
+  const files =
+    progress.totalFiles > 0
+      ? ` · ${progress.filesCompleted.toLocaleString("pt-BR")}/${progress.totalFiles.toLocaleString("pt-BR")} arquivos`
+      : "";
+  const eta =
+    timing.estimatedRemainingSeconds === undefined
+      ? ""
+      : ` · estimativa de ${formatDuration(timing.estimatedRemainingSeconds)} restantes`;
   return (
     <div className="backup-progress-blocker" role="status" aria-live="polite">
-      <strong>Início bloqueado enquanto o {action} de {progress.profileName} está em andamento.</strong>
+      <strong>
+        Início bloqueado enquanto o {action} de {progress.profileName} está em andamento.
+      </strong>
       <progress max={100} value={progress.percent} aria-label={`Progresso do ${action}`} />
-      <small>{progress.message ?? progress.stage} · {progress.percent}%{files} · decorrido {formatDuration(timing.elapsedSeconds)}{eta}</small>
+      <small>
+        {progress.message ?? progress.stage} · {progress.percent}%{files} · decorrido{" "}
+        {formatDuration(timing.elapsedSeconds)}
+        {eta}
+      </small>
       <small>Esta tentativa não foi enfileirada. Tente iniciar novamente após a conclusão.</small>
     </div>
   );
@@ -267,7 +289,9 @@ function ServerCard({
         <div>
           <span>Processo</span>
           <strong>
-            {server.managed ? `Gerenciado${server.activeProfileName ? ` · ${server.activeProfileName}` : ""}` : "Não vinculado"}
+            {server.managed
+              ? `Gerenciado${server.activeProfileName ? ` · ${server.activeProfileName}` : ""}`
+              : "Não vinculado"}
           </strong>
         </div>
       </div>
@@ -280,7 +304,11 @@ function ServerCard({
       {server.profiles.length > 1 && (
         <label className="field-label launch-profile-select">
           Mundo para iniciar
-          <select value={selectedProfileId} onChange={(event) => setSelectedProfileId(event.target.value)} disabled={busy}>
+          <select
+            value={selectedProfileId}
+            onChange={(event) => setSelectedProfileId(event.target.value)}
+            disabled={busy}
+          >
             {server.profiles.map((profile) => (
               <option key={profile.id} value={profile.id}>
                 {profile.name}
@@ -390,7 +418,8 @@ function BackupManagerModal({
         </div>
         {!offline && (
           <div className="backup-notice" role="status">
-            Para criar ou restaurar uma cópia, o servidor precisa estar confirmado OFFLINE. Estado atual: {server.state}.
+            Para criar ou restaurar uma cópia, o servidor precisa estar confirmado OFFLINE. Estado atual: {server.state}
+            .
           </div>
         )}
         {error && <div className="inline-error">{error}</div>}
@@ -401,14 +430,20 @@ function BackupManagerModal({
             {backupGroups.map(({ profile, backups: profileBackups }) => {
               const profileProgress = progress?.profileId === profile.id ? progress : undefined;
               const policy = policies.find((item) => item.profileId === profile.id) ?? {
-                profileId: profile.id, maxBackups: 2, intervalHours: 6, cooldownRemainingMs: 0, cooldownBypassAvailable: false,
+                profileId: profile.id,
+                maxBackups: 2,
+                intervalHours: 6,
+                cooldownRemainingMs: 0,
+                cooldownBypassAvailable: false,
               };
               return (
                 <section className="backup-profile-group" key={profile.id}>
                   <div className="backup-profile-head">
                     <div>
                       <h3>{profile.name}</h3>
-                      <small>{profileBackups.length} backup{profileBackups.length === 1 ? "" : "s"}</small>
+                      <small>
+                        {profileBackups.length} backup{profileBackups.length === 1 ? "" : "s"}
+                      </small>
                     </div>
                     <Button
                       disabled={!offline || busy || Boolean(progress) || !profile.saveDirectory}
@@ -417,18 +452,29 @@ function BackupManagerModal({
                       <Archive size={14} /> Criar backup
                     </Button>
                   </div>
-                  {!profile.saveDirectory && <p className="backup-empty">Este mundo não tem diretório de save configurado.</p>}
-                  <BackupPolicyControls policy={policy} disabled={busy || Boolean(progress)} onSave={(value) => onSavePolicy(profile.id, value)} onReset={() => onResetCooldown(profile.id)} />
+                  {!profile.saveDirectory && (
+                    <p className="backup-empty">Este mundo não tem diretório de save configurado.</p>
+                  )}
+                  <BackupPolicyControls
+                    policy={policy}
+                    disabled={busy || Boolean(progress)}
+                    onSave={(value) => onSavePolicy(profile.id, value)}
+                    onReset={() => onResetCooldown(profile.id)}
+                  />
                   {profileProgress && (
                     <div className="backup-progress" role="status" aria-live="polite">
                       <div>
-                        <span>{profileProgress.action === "backup" ? "Backup" : "Restauração"} · {profileProgress.message ?? profileProgress.stage}</span>
+                        <span>
+                          {profileProgress.action === "backup" ? "Backup" : "Restauração"} ·{" "}
+                          {profileProgress.message ?? profileProgress.stage}
+                        </span>
                         <strong>{profileProgress.percent}%</strong>
                       </div>
                       <progress max={100} value={profileProgress.percent} />
                       {profileProgress.totalFiles > 0 && (
                         <small>
-                          {profileProgress.filesCompleted.toLocaleString("pt-BR")} / {profileProgress.totalFiles.toLocaleString("pt-BR")} arquivos
+                          {profileProgress.filesCompleted.toLocaleString("pt-BR")} /{" "}
+                          {profileProgress.totalFiles.toLocaleString("pt-BR")} arquivos
                         </small>
                       )}
                     </div>
@@ -439,7 +485,10 @@ function BackupManagerModal({
                         <div className="backup-row" key={backup.id}>
                           <span>
                             <strong>{new Date(backup.createdAt).toLocaleString("pt-BR")}</strong>
-                            <small>{formatBytes(backup.sizeBytes)}{backup.kind === "restore-safety" ? " · cópia de segurança" : ""}</small>
+                            <small>
+                              {formatBytes(backup.sizeBytes)}
+                              {backup.kind === "restore-safety" ? " · cópia de segurança" : ""}
+                            </small>
                           </span>
                           <Button disabled={!offline || busy || Boolean(progress)} onClick={() => onRestore(backup)}>
                             <RotateCcw size={13} /> Restaurar
@@ -455,14 +504,23 @@ function BackupManagerModal({
             })}
           </div>
         )}
-        <p className="backup-restore-note">Antes de substituir o mundo, o NexHost guarda uma cópia de segurança do save atual.</p>
-        <Button className="backup-manager-close" onClick={onClose}>Fechar</Button>
+        <p className="backup-restore-note">
+          Antes de substituir o mundo, o NexHost guarda uma cópia de segurança do save atual.
+        </p>
+        <Button className="backup-manager-close" onClick={onClose}>
+          Fechar
+        </Button>
       </section>
     </div>
   );
 }
 
-function BackupPolicyControls({ policy, disabled, onSave, onReset }: {
+function BackupPolicyControls({
+  policy,
+  disabled,
+  onSave,
+  onReset,
+}: {
   policy: BackupProfileState;
   disabled: boolean;
   onSave: (value: { maxBackups: number; intervalHours: number }) => void;
@@ -470,15 +528,51 @@ function BackupPolicyControls({ policy, disabled, onSave, onReset }: {
 }) {
   const [maxBackups, setMaxBackups] = useState(policy.maxBackups);
   const [intervalHours, setIntervalHours] = useState(policy.intervalHours);
-  useEffect(() => { setMaxBackups(policy.maxBackups); setIntervalHours(policy.intervalHours); }, [policy.maxBackups, policy.intervalHours]);
+  useEffect(() => {
+    setMaxBackups(policy.maxBackups);
+    setIntervalHours(policy.intervalHours);
+  }, [policy.maxBackups, policy.intervalHours]);
   const remainingHours = Math.ceil(policy.cooldownRemainingMs / 3_600_000);
   return (
     <div className="backup-policy-controls">
-      <label>Máximo de backups<input type="number" min={2} max={50} value={maxBackups} disabled={disabled} onChange={(event) => setMaxBackups(Number(event.target.value))} /></label>
-      <label>Intervalo (horas)<input type="number" min={0} max={168} value={intervalHours} disabled={disabled} onChange={(event) => setIntervalHours(Number(event.target.value))} /></label>
-      <Button disabled={disabled || (maxBackups === policy.maxBackups && intervalHours === policy.intervalHours)} onClick={() => onSave({ maxBackups, intervalHours })}>Salvar limite</Button>
-      <Button disabled={disabled || policy.cooldownBypassAvailable} onClick={onReset}>Liberar backup imediato</Button>
-      <small>{policy.cooldownBypassAvailable ? "Um backup imediato já está liberado e só será consumido quando uma cópia terminar." : policy.cooldownRemainingMs > 0 ? `Próximo backup em aproximadamente ${remainingHours} h. Intervalo 0 desativa a espera.` : "Backup liberado pelo intervalo atual."}</small>
+      <label>
+        Máximo de backups
+        <input
+          type="number"
+          min={2}
+          max={50}
+          value={maxBackups}
+          disabled={disabled}
+          onChange={(event) => setMaxBackups(Number(event.target.value))}
+        />
+      </label>
+      <label>
+        Intervalo (horas)
+        <input
+          type="number"
+          min={0}
+          max={168}
+          value={intervalHours}
+          disabled={disabled}
+          onChange={(event) => setIntervalHours(Number(event.target.value))}
+        />
+      </label>
+      <Button
+        disabled={disabled || (maxBackups === policy.maxBackups && intervalHours === policy.intervalHours)}
+        onClick={() => onSave({ maxBackups, intervalHours })}
+      >
+        Salvar limite
+      </Button>
+      <Button disabled={disabled || policy.cooldownBypassAvailable} onClick={onReset}>
+        Liberar backup imediato
+      </Button>
+      <small>
+        {policy.cooldownBypassAvailable
+          ? "Um backup imediato já está liberado e só será consumido quando uma cópia terminar."
+          : policy.cooldownRemainingMs > 0
+            ? `Próximo backup em aproximadamente ${remainingHours} h. Intervalo 0 desativa a espera.`
+            : "Backup liberado pelo intervalo atual."}
+      </small>
     </div>
   );
 }
@@ -717,7 +811,10 @@ function ServerForm({ server, onClose, onSaved }: { server?: ServerItem; onClose
                 <div className="profile-editor-head">
                   <div>
                     <h4>Mundos e saves</h4>
-                    <p>O launcher acima define o primeiro mundo. Informe o caminho exato do save e adicione outros mundos quando necessário.</p>
+                    <p>
+                      O launcher acima define o primeiro mundo. Informe o caminho exato do save e adicione outros mundos
+                      quando necessário.
+                    </p>
                   </div>
                   <Button
                     type="button"
@@ -996,7 +1093,13 @@ function App() {
     discord: Overview["discord"];
   }>();
   const [logs, setLogs] = useState<Awaited<ReturnType<typeof api.logs>>>();
-  const [backupState, setBackupState] = useState<Awaited<ReturnType<typeof api.backups>>>({ backups: [], progress: [] });
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationsHasMore, setNotificationsHasMore] = useState(false);
+  const [backupState, setBackupState] = useState<Awaited<ReturnType<typeof api.backups>>>({
+    backups: [],
+    progress: [],
+  });
   const [backupServerId, setBackupServerId] = useState<string>();
   const [backupLoading, setBackupLoading] = useState(false);
   const [backupError, setBackupError] = useState<string>();
@@ -1020,16 +1123,20 @@ function App() {
   }, [theme]);
 
   const refresh = useCallback(async () => {
-    const [nextOverview, nextSettings, nextLogs, nextBackups] = await Promise.all([
+    const [nextOverview, nextSettings, nextLogs, nextBackups, nextNotifications] = await Promise.all([
       api.getOverview(),
       api.getSettings(),
       api.logs(),
       api.backups(),
+      api.notifications(),
     ]);
     setOverview(nextOverview);
     setSettings(nextSettings);
     setLogs(nextLogs);
     setBackupState(nextBackups);
+    setNotifications(nextNotifications.notifications);
+    setUnreadNotifications(nextNotifications.unreadCount);
+    setNotificationsHasMore(nextNotifications.hasMore);
   }, []);
 
   useEffect(() => {
@@ -1050,12 +1157,57 @@ function App() {
   useEffect(() => {
     if (!authenticated || formServer !== undefined) return;
     const timer = window.setInterval(() => {
-      void api.operationProgress().then(({ progress }) => {
-        setBackupState((current) => ({ ...current, progress }));
-      }).catch(() => undefined);
+      void api
+        .operationProgress()
+        .then(({ progress }) => {
+          setBackupState((current) => ({ ...current, progress }));
+        })
+        .catch(() => undefined);
     }, 5_000);
     return () => window.clearInterval(timer);
   }, [authenticated, formServer]);
+  useEffect(() => {
+    if (!authenticated || formServer !== undefined) return;
+    const timer = window.setInterval(() => {
+      void api
+        .notifications()
+        .then((result) => {
+          setNotifications((current) => {
+            const newestIds = new Set(result.notifications.map((item) => item.id));
+            return [...result.notifications, ...current.filter((item) => !newestIds.has(item.id))];
+          });
+          setUnreadNotifications(result.unreadCount);
+          setNotificationsHasMore(result.hasMore);
+        })
+        .catch(() => undefined);
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, formServer]);
+
+  const markNotificationRead = async (id: number) => {
+    const result = await api.markNotificationRead(id);
+    setUnreadNotifications(result.unreadCount);
+    setNotifications((current) =>
+      current.map((item) => (item.id === id ? { ...item, readAt: new Date().toISOString() } : item)),
+    );
+  };
+
+  const markAllNotificationsRead = async () => {
+    const result = await api.markAllNotificationsRead();
+    setUnreadNotifications(result.unreadCount);
+    setNotifications((current) =>
+      current.map((item) => ({ ...item, readAt: item.readAt ?? new Date().toISOString() })),
+    );
+  };
+
+  const loadMoreNotifications = async () => {
+    const oldestId = notifications.at(-1)?.id;
+    if (!oldestId) return;
+    const result = await api.notifications(oldestId);
+    setNotifications((current) => [...current, ...result.notifications]);
+    setNotificationsHasMore(result.hasMore);
+    setUnreadNotifications(result.unreadCount);
+  };
 
   const showToast = (error: unknown, isError = false) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -1089,23 +1241,39 @@ function App() {
   };
   const doBackup = async (server: ServerItem, profileId: string) => {
     setBusyId(server.id);
-    const poll = window.setInterval(() => { void api.serverBackups(server.id).then(setBackupState).catch(() => undefined); }, 900);
+    const poll = window.setInterval(() => {
+      void api
+        .serverBackups(server.id)
+        .then(setBackupState)
+        .catch(() => undefined);
+    }, 900);
     try {
       await api.createBackup(server.id, profileId);
       setBackupState(await api.serverBackups(server.id));
       await refresh();
       showToast("Backup criado.");
-    } catch (error) { showToast(error, true); }
-    finally { window.clearInterval(poll); setBusyId(undefined); }
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      window.clearInterval(poll);
+      setBusyId(undefined);
+    }
   };
-  const saveBackupPolicy = async (server: ServerItem, profileId: string, policy: { maxBackups: number; intervalHours: number }) => {
+  const saveBackupPolicy = async (
+    server: ServerItem,
+    profileId: string,
+    policy: { maxBackups: number; intervalHours: number },
+  ) => {
     setBusyId(server.id);
     try {
       await api.setBackupPolicy(server.id, profileId, policy);
       setBackupState(await api.serverBackups(server.id));
       showToast("Política de backup salva.");
-    } catch (error) { showToast(error, true); }
-    finally { setBusyId(undefined); }
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      setBusyId(undefined);
+    }
   };
   const resetBackupCooldown = async (server: ServerItem, profileId: string) => {
     setBusyId(server.id);
@@ -1113,20 +1281,37 @@ function App() {
       await api.resetBackupCooldown(server.id, profileId);
       setBackupState(await api.serverBackups(server.id));
       showToast("Um backup imediato foi liberado para este mundo.");
-    } catch (error) { showToast(error, true); }
-    finally { setBusyId(undefined); }
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      setBusyId(undefined);
+    }
   };
   const doRestore = async (server: ServerItem, backup: BackupSummary) => {
-    if (!window.confirm(`Restaurar ${backup.profileName} para a cópia de ${new Date(backup.createdAt).toLocaleString("pt-BR")}? O save atual será guardado automaticamente como cópia de segurança.`)) return;
+    if (
+      !window.confirm(
+        `Restaurar ${backup.profileName} para a cópia de ${new Date(backup.createdAt).toLocaleString("pt-BR")}? O save atual será guardado automaticamente como cópia de segurança.`,
+      )
+    )
+      return;
     setBusyId(server.id);
-    const poll = window.setInterval(() => { void api.serverBackups(server.id).then(setBackupState).catch(() => undefined); }, 900);
+    const poll = window.setInterval(() => {
+      void api
+        .serverBackups(server.id)
+        .then(setBackupState)
+        .catch(() => undefined);
+    }, 900);
     try {
       const result = await api.restoreBackup(server.id, backup.id);
       setBackupState(await api.serverBackups(server.id));
       await refresh();
       showToast(result.warning ?? "Mundo restaurado; uma cópia do save anterior foi preservada.");
-    } catch (error) { showToast(error, true); }
-    finally { window.clearInterval(poll); setBusyId(undefined); }
+    } catch (error) {
+      showToast(error, true);
+    } finally {
+      window.clearInterval(poll);
+      setBusyId(undefined);
+    }
   };
   const openBackupManager = async (server: ServerItem) => {
     setBackupServerId(server.id);
@@ -1227,6 +1412,7 @@ function App() {
               <item.icon size={17} />
               <span>{item.label}</span>
               {item.id === "servers" && <b>{servers.length}</b>}
+              {item.id === "notifications" && unreadNotifications > 0 && <b>{unreadNotifications}</b>}
             </button>
           ))}
         </nav>
@@ -1459,7 +1645,7 @@ function App() {
                       key={server.id}
                       server={server}
                       busy={busyId === server.id}
-                        onAction={(id, action, profileId) => void doAction(id, action, profileId)}
+                      onAction={(id, action, profileId) => void doAction(id, action, profileId)}
                       onEdit={(value) => setFormServer(value)}
                       onRemove={(value) => void removeServer(value)}
                       onPlayers={(value) => void viewPlayers(value)}
@@ -1623,6 +1809,104 @@ function App() {
             </>
           )}
 
+          {page === "notifications" && (
+            <>
+              <div className="page-intro">
+                <div>
+                  <p className="eyebrow">ATIVIDADE RECENTE</p>
+                  <h2>Notificações</h2>
+                  <p className="muted">Pedidos, resultados e alertas operacionais dos últimos 90 dias.</p>
+                </div>
+                <div className="row-actions">
+                  <Button
+                    onClick={() =>
+                      void api
+                        .notifications()
+                        .then((result) => {
+                          setNotifications(result.notifications);
+                          setUnreadNotifications(result.unreadCount);
+                          setNotificationsHasMore(result.hasMore);
+                        })
+                        .catch((error) => showToast(error, true))
+                    }
+                  >
+                    <RefreshCw size={15} /> Atualizar
+                  </Button>
+                  <Button
+                    disabled={unreadNotifications === 0}
+                    onClick={() => void markAllNotificationsRead().catch((error) => showToast(error, true))}
+                  >
+                    <Check size={15} /> Marcar todas como lidas
+                  </Button>
+                </div>
+              </div>
+              <section className="surface-card table-card">
+                <div className="section-head compact">
+                  <div>
+                    <h2>{unreadNotifications} não lidas</h2>
+                    <p>Atualização automática a cada 5 segundos · retenção de 90 dias</p>
+                  </div>
+                  <Bell size={18} className="muted-icon" />
+                </div>
+                <div className="notification-list">
+                  {notifications.map((item) => (
+                    <article
+                      className={`notification-item ${item.readAt ? "notification-read" : "notification-unread"}`}
+                      key={item.id}
+                    >
+                      <div className="notification-heading">
+                        <span className={`notification-status notification-${item.status}`}>
+                          {item.status === "pending"
+                            ? "Em andamento"
+                            : item.status === "success"
+                              ? "Concluída"
+                              : item.status === "failed"
+                                ? "Falhou"
+                                : item.status === "unconfirmed"
+                                  ? "Não confirmada"
+                                  : item.status === "warning"
+                                    ? "Atenção"
+                                    : "Informação"}
+                        </span>
+                        <strong>{item.action}</strong>
+                        <time>{new Date(item.createdAt).toLocaleString("pt-BR")}</time>
+                      </div>
+                      <p>{item.message}</p>
+                      <div className="notification-meta">
+                        <span>
+                          {item.serverName}
+                          {item.profileName ? ` · ${item.profileName}` : ""}
+                        </span>
+                        <span>
+                          {item.source === "web" ? "Web" : item.source === "discord" ? "Discord" : "Sistema"} ·{" "}
+                          {item.actor}
+                        </span>
+                        {item.updatedAt !== item.createdAt && (
+                          <span>Atualizada {new Date(item.updatedAt).toLocaleTimeString("pt-BR")}</span>
+                        )}
+                      </div>
+                      {!item.readAt && (
+                        <Button
+                          onClick={() => void markNotificationRead(item.id).catch((error) => showToast(error, true))}
+                        >
+                          Marcar como lida
+                        </Button>
+                      )}
+                    </article>
+                  ))}
+                  {notifications.length === 0 && <p className="empty-inline">Nenhuma notificação registrada.</p>}
+                </div>
+                {notificationsHasMore && (
+                  <div className="modal-actions">
+                    <Button onClick={() => void loadMoreNotifications().catch((error) => showToast(error, true))}>
+                      Carregar notifica??es anteriores
+                    </Button>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
           {page === "logs" && (
             <>
               <div className="page-intro">
@@ -1774,25 +2058,30 @@ function App() {
           </section>
         </div>
       )}
-      {backupServerId && (() => {
-        const server = servers.find((item) => item.id === backupServerId);
-        return server ? (
-          <BackupManagerModal
-            server={server}
-            backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
-            progress={backupState.progress.find((item) => item.serverId === server.id)}
-            policies={backupState.policies?.filter((policy) => server.profiles.some((profile) => profile.id === policy.profileId)) ?? []}
-            busy={busyId === server.id}
-            loading={backupLoading}
-            error={backupError}
-            onClose={() => setBackupServerId(undefined)}
-            onCreate={(profileId) => void doBackup(server, profileId)}
-            onRestore={(backup) => void doRestore(server, backup)}
-            onSavePolicy={(profileId, policy) => void saveBackupPolicy(server, profileId, policy)}
-            onResetCooldown={(profileId) => void resetBackupCooldown(server, profileId)}
-          />
-        ) : null;
-      })()}
+      {backupServerId &&
+        (() => {
+          const server = servers.find((item) => item.id === backupServerId);
+          return server ? (
+            <BackupManagerModal
+              server={server}
+              backups={backupState.backups.filter((backup) => backup.serverId === server.id)}
+              progress={backupState.progress.find((item) => item.serverId === server.id)}
+              policies={
+                backupState.policies?.filter((policy) =>
+                  server.profiles.some((profile) => profile.id === policy.profileId),
+                ) ?? []
+              }
+              busy={busyId === server.id}
+              loading={backupLoading}
+              error={backupError}
+              onClose={() => setBackupServerId(undefined)}
+              onCreate={(profileId) => void doBackup(server, profileId)}
+              onRestore={(backup) => void doRestore(server, backup)}
+              onSavePolicy={(profileId, policy) => void saveBackupPolicy(server, profileId, policy)}
+              onResetCooldown={(profileId) => void resetBackupCooldown(server, profileId)}
+            />
+          ) : null;
+        })()}
       {toast && (
         <div className={`toast ${toast.error ? "toast-error" : ""}`}>
           <span>{toast.error ? <X size={16} /> : <Check size={16} />}</span>

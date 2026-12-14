@@ -304,7 +304,9 @@ export function migrateDatabase(database: Database.Database): void {
         (database.prepare("PRAGMA table_info(managed_processes)").all() as { name: string }[]).map((row) => row.name),
       );
       if (!processColumns.has("profile_id")) {
-        database.exec("ALTER TABLE managed_processes ADD COLUMN profile_id TEXT REFERENCES server_profiles(id) ON DELETE SET NULL");
+        database.exec(
+          "ALTER TABLE managed_processes ADD COLUMN profile_id TEXT REFERENCES server_profiles(id) ON DELETE SET NULL",
+        );
       }
       database.exec(`
         UPDATE managed_processes SET profile_id = 'default-' || server_id WHERE profile_id IS NULL;
@@ -313,7 +315,9 @@ export function migrateDatabase(database: Database.Database): void {
         (database.prepare("PRAGMA table_info(server_sessions)").all() as { name: string }[]).map((row) => row.name),
       );
       if (!sessionColumns.has("profile_id")) {
-        database.exec("ALTER TABLE server_sessions ADD COLUMN profile_id TEXT REFERENCES server_profiles(id) ON DELETE SET NULL");
+        database.exec(
+          "ALTER TABLE server_sessions ADD COLUMN profile_id TEXT REFERENCES server_profiles(id) ON DELETE SET NULL",
+        );
       }
       database.exec(`UPDATE server_sessions SET profile_id = 'default-' || server_id WHERE profile_id IS NULL`);
       database
@@ -408,6 +412,39 @@ export function migrateDatabase(database: Database.Database): void {
       `);
       database
         .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (13, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(14)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        CREATE TABLE notifications (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          operation_id TEXT NOT NULL UNIQUE,
+          server_id TEXT,
+          server_name TEXT NOT NULL,
+          profile_name TEXT,
+          action TEXT NOT NULL,
+          source TEXT NOT NULL CHECK(source IN ('web', 'discord', 'system')),
+          actor TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('pending', 'success', 'failed', 'unconfirmed', 'warning', 'info')),
+          message TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          resolved_at TEXT,
+          read_at TEXT
+        ) STRICT;
+        CREATE INDEX notifications_created_idx ON notifications(created_at DESC, id DESC);
+        CREATE INDEX notifications_unread_idx ON notifications(read_at, created_at DESC);
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (14, ?)")
         .run(new Date().toISOString());
       database.exec("COMMIT;");
     } catch (error) {
