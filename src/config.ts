@@ -2,12 +2,17 @@ import "dotenv/config";
 import path from "node:path";
 import { z } from "zod";
 
-const envSchema = z.object({
-  DISCORD_TOKEN: z.string().min(1).optional(),
-  DISCORD_GUILD_ID: z.string().min(1).optional(),
-  DISCORD_APPLICATION_ID: z.string().min(1).optional(),
+const optionalEnvironmentString = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z.string().min(1).optional(),
+);
+
+export const envSchema = z.object({
+  DISCORD_TOKEN: optionalEnvironmentString,
+  DISCORD_GUILD_ID: optionalEnvironmentString,
+  DISCORD_APPLICATION_ID: optionalEnvironmentString,
   NEXHOST_CHANNEL: z.enum(["stable", "development"]).default("stable"),
-  DISCORD_STATUS_CHANNEL_ID: z.string().min(1).optional(),
+  DISCORD_STATUS_CHANNEL_ID: optionalEnvironmentString,
   DISCORD_ADMIN_USER_IDS: z.string().default(""),
   DISCORD_ADMIN_ROLE_IDS: z.string().default(""),
   DISCORD_VIEWER_ROLE_IDS: z.string().default(""),
