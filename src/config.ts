@@ -49,7 +49,7 @@ export const config = {
   guildId: values.DISCORD_GUILD_ID,
   applicationId: values.DISCORD_APPLICATION_ID,
   channel: values.NEXHOST_CHANNEL,
-  statusChannelId: values.DISCORD_STATUS_CHANNEL_ID,
+  statusChannelId: values.NEXHOST_CHANNEL === "development" ? undefined : values.DISCORD_STATUS_CHANNEL_ID,
   adminUserIds: splitIds(values.DISCORD_ADMIN_USER_IDS),
   adminRoleIds: splitIds(values.DISCORD_ADMIN_ROLE_IDS),
   viewerRoleIds: splitIds(values.DISCORD_VIEWER_ROLE_IDS),

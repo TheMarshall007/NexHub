@@ -21,6 +21,8 @@ Os dados de instalação ficam separados em `%LOCALAPPDATA%\NexHost\stable` e `%
 
 Configure as credenciais de uma aplicação Discord de teste em `%LOCALAPPDATA%\NexHost\development\.env`. O token de stable não é copiado para development. O canal development só autoriza o cargo configurado como Streamer, não publica o painel no canal Discord e cria dois servidores sintéticos. O controlador bloqueia inicialização, backup e restauração de qualquer cadastro que não corresponda exatamente aos fixtures inclusos.
 
+No checkout de desenvolvimento, `Abrir NexHost Development.cmd` usa `.env.development`, o diretório `data-development` e a porta `3211`. Se necessário, ele prepara os executáveis fixture com o runtime .NET 9. O launcher não lê o `.env` stable; preencha `.env.development` com as credenciais da aplicação Discord de teste para validar o bot.
+
 Para um pacote estável instalado a partir do checkout atual, os IDs de cargo ficam no `.env` local:
 
 ```dotenv
