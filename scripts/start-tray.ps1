@@ -10,7 +10,11 @@ $Channel = if ($Packaged) { (Get-Content -LiteralPath $ChannelFile -Raw).Trim() 
 if ($Channel -notin @('stable', 'development')) { throw 'Canal NexHost inválido.' }
 if ($Packaged -or $env:NEXHOST_CHANNEL) { $env:NEXHOST_CHANNEL = $Channel }
 $ProfileRoot = Join-Path $env:LOCALAPPDATA "NexHost\$Channel"
-$ConfigPath = Join-Path $ProjectRoot '.env'
+$ConfigPath = if (-not $Packaged -and $env:DOTENV_CONFIG_PATH) {
+    [System.IO.Path]::GetFullPath($env:DOTENV_CONFIG_PATH)
+} else {
+    Join-Path $ProjectRoot '.env'
+}
 if ($Packaged) {
     New-Item -ItemType Directory -Path $ProfileRoot -Force | Out-Null
     $ConfigPath = Join-Path $ProfileRoot '.env'
@@ -21,7 +25,11 @@ if ($Packaged) {
     }
     $env:WEB_ADMIN_PORT = if ($Channel -eq 'development') { '3211' } else { '3210' }
 }
-if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) { $env:DOTENV_CONFIG_PATH = $ConfigPath }
+if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+    $env:DOTENV_CONFIG_PATH = $ConfigPath
+} elseif ($env:DOTENV_CONFIG_PATH) {
+    throw "O arquivo de configuração solicitado não existe: $ConfigPath"
+}
 if (-not $env:DATA_DIR) {
     $dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
     . $dataDirectoryScript
