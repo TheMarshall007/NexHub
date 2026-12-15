@@ -5,6 +5,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $channelName = if ($env:NEXHOST_CHANNEL -eq 'development') { 'development' } else { 'stable' }
+$script:ProductName = if ($channelName -eq 'development') { 'NexHost - Desenv' } else { 'NexHost' }
 $mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, "Local\NexHostTray-$channelName"
 if (-not $mutex.WaitOne(0, $false)) { exit 0 }
 
@@ -41,7 +42,7 @@ $script:Form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
 $script:Form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow
 $script:Form.Opacity = 0
 $script:Form.Size = New-Object System.Drawing.Size(1, 1)
-$script:Form.Text = 'NexHost tray host'
+$script:Form.Text = "$($script:ProductName) tray host"
 
 $script:TrayIconPath = Join-Path $script:ProjectRoot 'nexhost.ico'
 if (-not (Test-Path -LiteralPath $script:TrayIconPath -PathType Leaf)) {
@@ -59,14 +60,16 @@ if (Test-Path -LiteralPath $script:TrayIconPath -PathType Leaf) {
 }
 $script:Icon = New-Object System.Windows.Forms.NotifyIcon
 $script:Icon.Icon = $script:TrayIcon
-$script:Icon.Text = 'NexHost: verificando estado'
+$script:Icon.Text = "$($script:ProductName): verificando estado"
 $script:Icon.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$script:StatusItem = $menu.Items.Add('NexHost: verificando...')
+$script:StatusItem = $menu.Items.Add("$($script:ProductName): verificando...")
 $script:StatusItem.Enabled = $false
 $menu.Items.Add('-') | Out-Null
-$openItem = $menu.Items.Add('Abrir painel web')
-$startupItem = $menu.Items.Add('Iniciar com o Windows')
+$openLabel = if ($channelName -eq 'development') { 'Abrir painel web - Desenv' } else { 'Abrir painel web' }
+$startupLabel = if ($channelName -eq 'development') { 'Iniciar NexHost - Desenv com o Windows' } else { 'Iniciar com o Windows' }
+$openItem = $menu.Items.Add($openLabel)
+$startupItem = $menu.Items.Add($startupLabel)
 $startupItem.CheckOnClick = $true
 $startupRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $startupValue = "NexHost-$channelName"
@@ -88,12 +91,12 @@ $startupItem.Add_CheckedChanged({
         $script:StartupUpdating = $true
         $startupItem.Checked = -not $startupItem.Checked
         $script:StartupUpdating = $false
-        [System.Windows.Forms.MessageBox]::Show('O Windows não permitiu alterar a inicialização: ' + $_.Exception.Message, 'NexHost', 'OK', 'Error') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show('O Windows não permitiu alterar a inicialização: ' + $_.Exception.Message, $script:ProductName, 'OK', 'Error') | Out-Null
     }
 })
-$stopItem = $menu.Items.Add('Desligar NexHost...')
+$stopItem = $menu.Items.Add("Desligar $($script:ProductName)...")
 $menu.Items.Add('-') | Out-Null
-$exitItem = $menu.Items.Add('Sair da bandeja (NexHost continua ativo)')
+$exitItem = $menu.Items.Add("Sair da bandeja ($($script:ProductName) continua ativo)")
 $script:Icon.ContextMenuStrip = $menu
 $script:Icon.Add_DoubleClick({ Start-NexHostAction -Name 'abrir o painel' -ScriptName 'open-nexhost.ps1' })
 
@@ -148,7 +151,7 @@ function Write-ShutdownEvent {
 function Start-NexHostAction {
     param([string]$Name, [string]$ScriptName, [switch]$ConfirmedStop)
     if ($script:ActionProcess -and -not $script:ActionProcess.HasExited) {
-        [System.Windows.Forms.MessageBox]::Show('Aguarde a operacao atual terminar.', 'NexHost', 'OK', 'Information') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show('Aguarde a operacao atual terminar.', $script:ProductName, 'OK', 'Information') | Out-Null
         return
     }
 
@@ -176,8 +179,8 @@ function Start-NexHostAction {
     $actionScript = Join-Path $script:ProjectRoot 'scripts\tray-action.ps1'
     $args = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action "{1}"' -f $actionScript, $ScriptName
     if ($ConfirmedStop) { $args += ' -ConfirmedStop' }
-    $script:StatusItem.Text = "NexHost: $Name..."
-    $script:Icon.Text = "NexHost: $Name"
+    $script:StatusItem.Text = "$($script:ProductName): $Name..."
+    $script:Icon.Text = "$($script:ProductName): $Name"
     try {
         $script:ActionProcess = Start-Process -FilePath $script:PowerShellPath -ArgumentList $args -WorkingDirectory $script:ProjectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:ActionOutputLog -RedirectStandardError $script:ActionErrorLog
     } catch {
@@ -188,7 +191,7 @@ function Start-NexHostAction {
             Write-ShutdownEvent -EventName 'shutdown_result' -Result $result -ControllerState $controllerState -Detail $detail
             $script:ActionStartedAt = $null
             $script:ActionName = ''
-            [System.Windows.Forms.MessageBox]::Show("$detail`r`nConsulte $script:ShutdownLogPath.", 'NexHost', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("$detail`r`nConsulte $script:ShutdownLogPath.", $script:ProductName, 'OK', 'Error') | Out-Null
             return
         }
         throw
@@ -197,14 +200,14 @@ function Start-NexHostAction {
 
 $openItem.Add_Click({ Start-NexHostAction -Name 'abrir o painel' -ScriptName 'open-nexhost.ps1' })
 $stopItem.Add_Click({
-    $answer = [System.Windows.Forms.MessageBox]::Show("Isso encerra somente o controlador NexHost. Os servidores de jogos permanecerao ativos. Deseja continuar?", 'Desligar NexHost', 'YesNo', 'Warning')
+    $answer = [System.Windows.Forms.MessageBox]::Show("Isso encerra somente o controlador $($script:ProductName). Os servidores de jogos permanecerao ativos. Deseja continuar?", "Desligar $($script:ProductName)", 'YesNo', 'Warning')
     if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) {
         Start-NexHostAction -Name 'desligar o controlador' -ScriptName 'stop.ps1' -ConfirmedStop
     }
 })
 $exitItem.Add_Click({
     if ($script:ActionProcess -and -not $script:ActionProcess.HasExited -and $script:ActionName -eq 'desligar o controlador') {
-        [System.Windows.Forms.MessageBox]::Show('A solicitação de desligamento está em andamento. Aguarde a confirmação antes de sair da bandeja.', 'NexHost', 'OK', 'Information') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show('A solicitação de desligamento está em andamento. Aguarde a confirmação antes de sair da bandeja.', $script:ProductName, 'OK', 'Information') | Out-Null
         return
     }
     $script:Form.Close()
@@ -247,7 +250,7 @@ $timer.Add_Tick({
             $script:ActionFailureDetail = $timeoutMessage
             [System.Windows.Forms.MessageBox]::Show(
                 "$timeoutMessage`r`nConsulte $script:ShutdownLogPath para ver o evento detalhado.",
-                'NexHost',
+                $script:ProductName,
                 'OK',
                 $(if ($controllerState -eq 'stopped') { 'Warning' } else { 'Error' })
             ) | Out-Null
@@ -278,7 +281,7 @@ $timer.Add_Tick({
         if (-not $actionSucceeded) {
             $detail = if ($script:ActionFailureDetail) { $script:ActionFailureDetail } else { ($errors + "`r`n" + $output).Trim() }
             if ($detail.Length -gt 1800) { $detail = $detail.Substring($detail.Length - 1800) }
-            [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte $script:ActionErrorLog.`r`n$detail", 'NexHost', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("Falha ao $($script:ActionName). Consulte $script:ActionErrorLog.`r`n$detail", $script:ProductName, 'OK', 'Error') | Out-Null
         } elseif ($script:ActionName -eq 'desligar o controlador') {
             $script:Form.Close()
             return
@@ -293,7 +296,7 @@ $timer.Add_Tick({
             $running = $true
         } catch { $running = $false }
     }
-    $label = if ($running) { 'NexHost: controlador ativo' } else { 'NexHost: controlador parado' }
+    $label = if ($running) { "$($script:ProductName): controlador ativo" } else { "$($script:ProductName): controlador parado" }
     $script:StatusItem.Text = $label
     $script:Icon.Text = $label
 })
