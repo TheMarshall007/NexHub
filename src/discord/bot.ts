@@ -211,8 +211,21 @@ function formatBackupResult(name: string, result: Awaited<ReturnType<BackupServi
     .join("\n");
 }
 
-function formatBackupList(serverName: string, backups: ReturnType<BackupService["list"]>): string {
-  if (!backups.length) return `Nenhum backup encontrado para **${serverName}**.`;
+function formatBackupList(
+  serverName: string,
+  backups: ReturnType<BackupService["list"]>,
+  profiles: ServerRecord["profiles"],
+): string {
+  const originLines = profiles.flatMap((profile) =>
+    profile.restoreOrigin
+      ? [
+          `Última restauração · **${profile.name}**: **${profile.restoreOrigin.backupName}** (cópia de ${new Date(profile.restoreOrigin.backupCreatedAt).toLocaleString("pt-BR")}; restaurada em ${new Date(profile.restoreOrigin.restoredAt).toLocaleString("pt-BR")}).`,
+        ]
+      : [],
+  );
+  if (!backups.length) {
+    return [`Nenhum backup encontrado para **${serverName}**.`, ...originLines].join("\n").slice(0, 1950);
+  }
   const lines = backups.slice(0, 18).map((backup) => {
     const size =
       backup.sizeBytes >= 1024 ** 3
@@ -223,6 +236,7 @@ function formatBackupList(serverName: string, backups: ReturnType<BackupService[
   });
   return [
     `Backups de **${serverName}**:`,
+    ...originLines,
     ...lines,
     backups.length > lines.length ? `… e mais ${backups.length - lines.length}.` : "",
   ]
@@ -547,7 +561,11 @@ export function createBot(
         }
         const profileId = interaction.options.getString("mundo") ?? undefined;
         await interaction.reply({
-          content: formatBackupList(server.name, backupService.list(server.id, profileId)),
+          content: formatBackupList(
+            server.name,
+            backupService.list(server.id, profileId),
+            server.profiles.filter((profile) => !profileId || profile.id === profileId),
+          ),
           flags: MessageFlags.Ephemeral,
         });
         return;

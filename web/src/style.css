@@ -800,6 +800,15 @@ textarea:focus-visible {
   color: var(--subtle);
   font-size: 10px;
 }
+.backup-restore-origin {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.backup-restore-origin strong {
+  color: var(--text);
+}
 .backup-policy-controls {
   display: flex;
   align-items: end;

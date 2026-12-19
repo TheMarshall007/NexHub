@@ -27,6 +27,12 @@ export interface ServerItem {
     workingDirectory: string;
     saveDirectory?: string;
     args: string[];
+    restoreOrigin?: {
+      backupId: string;
+      backupName: string;
+      backupCreatedAt: string;
+      restoredAt: string;
+    };
   }[];
   activeProfileId: string | null;
   activeProfileName: string | null;

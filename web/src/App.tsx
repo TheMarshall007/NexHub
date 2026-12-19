@@ -483,6 +483,13 @@ function BackupManagerModal({
                       <small>
                         {profileBackups.length} backup{profileBackups.length === 1 ? "" : "s"}
                       </small>
+                      {profile.restoreOrigin && (
+                        <p className="backup-restore-origin">
+                          <strong>Última restauração:</strong> {profile.restoreOrigin.backupName} · cópia de{" "}
+                          {new Date(profile.restoreOrigin.backupCreatedAt).toLocaleString("pt-BR")} · restaurada em{" "}
+                          {new Date(profile.restoreOrigin.restoredAt).toLocaleString("pt-BR")}
+                        </p>
+                      )}
                     </div>
                     <Button
                       disabled={!offline || busy || Boolean(progress) || !profile.saveDirectory}
