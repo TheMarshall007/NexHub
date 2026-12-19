@@ -328,6 +328,16 @@ export class BackupService {
       const retention = await this.prune(profile.id, keep);
       if (retention.warning) warning = [warning, retention.warning].filter(Boolean).join(" ");
       try {
+        this.repository.setProfileRestoreOrigin(profile.id, {
+          backupId: selected.id,
+          backupName: selected.displayName || profile.name,
+          backupCreatedAt: selected.createdAt,
+          restoredAt: new Date().toISOString(),
+        });
+      } catch {
+        warning = [warning, "O mundo foi restaurado, mas sua origem não pôde ser registrada."].filter(Boolean).join(" ");
+      }
+      try {
         this.repository.audit("server.backup.restored", serverId, actorId, {
           profileId: profile.id,
           backupId: selected.id,

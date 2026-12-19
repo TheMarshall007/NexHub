@@ -469,6 +469,25 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(16)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        ALTER TABLE server_profiles ADD COLUMN last_restored_backup_id TEXT;
+        ALTER TABLE server_profiles ADD COLUMN last_restored_backup_name TEXT;
+        ALTER TABLE server_profiles ADD COLUMN last_restored_backup_created_at TEXT;
+        ALTER TABLE server_profiles ADD COLUMN last_restored_at TEXT;
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (16, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

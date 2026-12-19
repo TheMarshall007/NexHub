@@ -227,8 +227,12 @@ export class ServerRepository {
   private withProfiles(server: ServerRecord): ServerRecord {
     const profiles = this.database
       .prepare(
-        `SELECT id, name, executable_path, working_directory, save_directory, args_json
-         FROM server_profiles WHERE server_id = ? ORDER BY is_default DESC, name COLLATE NOCASE`,
+        `SELECT p.id, p.name, p.executable_path, p.working_directory, p.save_directory, p.args_json,
+                p.last_restored_backup_id, COALESCE(b.display_name, p.last_restored_backup_name) AS last_restored_backup_name,
+                p.last_restored_backup_created_at, p.last_restored_at
+         FROM server_profiles p
+         LEFT JOIN server_backups b ON b.id = p.last_restored_backup_id
+         WHERE p.server_id = ? ORDER BY p.is_default DESC, p.name COLLATE NOCASE`,
       )
       .all(server.id) as {
       id: string;
@@ -237,6 +241,10 @@ export class ServerRepository {
       working_directory: string;
       save_directory: string | null;
       args_json: string;
+      last_restored_backup_id: string | null;
+      last_restored_backup_name: string | null;
+      last_restored_backup_created_at: string | null;
+      last_restored_at: string | null;
     }[];
     if (profiles.length === 0) return server;
     const configured = serverConfigSchema.parse({
@@ -250,7 +258,41 @@ export class ServerRepository {
         args: JSON.parse(profile.args_json) as string[],
       })),
     });
-    return { ...server, ...configured } as ServerRecord;
+    return {
+      ...server,
+      ...configured,
+      profiles: configured.profiles.map((profile, index) => {
+        const row = profiles[index]!;
+        return {
+          ...profile,
+          ...(row.last_restored_backup_id && row.last_restored_backup_name && row.last_restored_backup_created_at && row.last_restored_at
+            ? {
+                restoreOrigin: {
+                  backupId: row.last_restored_backup_id,
+                  backupName: row.last_restored_backup_name,
+                  backupCreatedAt: row.last_restored_backup_created_at,
+                  restoredAt: row.last_restored_at,
+                },
+              }
+            : {}),
+        };
+      }),
+    } as ServerRecord;
+  }
+
+  setProfileRestoreOrigin(
+    profileId: string,
+    origin: { backupId: string; backupName: string; backupCreatedAt: string; restoredAt: string },
+  ): void {
+    const result = this.database
+      .prepare(`
+        UPDATE server_profiles
+        SET last_restored_backup_id = ?, last_restored_backup_name = ?,
+            last_restored_backup_created_at = ?, last_restored_at = ?
+        WHERE id = ?
+      `)
+      .run(origin.backupId, origin.backupName, origin.backupCreatedAt, origin.restoredAt, profileId);
+    if (result.changes !== 1) throw new Error("O mundo restaurado não foi encontrado para registrar sua origem.");
   }
 
   private saveProfiles(server: ServerConfig): void {

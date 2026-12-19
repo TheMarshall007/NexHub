@@ -71,6 +71,8 @@ O botão **Restaurar** do painel e o comando Discord `/restore` oferecem a recup
 
 Os backups podem receber um nome personalizado ao serem criados no painel ou pelo comando `/backup`; depois, podem ser renomeados no painel ou com `/backup-rename`. O nome fica nos metadados do banco: renomear não altera o ZIP, seu caminho nem seu hash. Backups existentes sem nome personalizado continuam identificados pelo mundo e pela data.
 
+O painel de backups e o comando `/backups` também mostram, por mundo, a última cópia restaurada e quando ela foi criada e aplicada. Esse registro identifica a origem conhecida do save; o mundo pode ter mudado depois que o servidor voltou a rodar. A origem permanece visível mesmo se o arquivo for removido pela retenção.
+
 Cada perfil precisa ter `saveDirectory` configurado para permitir backup. O caminho deve estar dentro de `ALLOWED_SERVER_ROOTS`; links simbólicos e saves vazios são recusados. O NexHost não inicia, para ou altera o servidor para criar o backup.
 
 ## Variáveis de ambiente
