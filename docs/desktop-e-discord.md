@@ -21,7 +21,9 @@ Os dados de instalação ficam separados em `%LOCALAPPDATA%\NexHost\stable` e `%
 
 Configure as credenciais de uma aplicação Discord de teste em `%LOCALAPPDATA%\NexHost\development\.env`. O token de stable não é copiado para development. O canal development só autoriza o cargo configurado como Streamer, não publica o painel no canal Discord e cria dois servidores sintéticos. O controlador bloqueia inicialização, backup e restauração de qualquer cadastro que não corresponda exatamente aos fixtures inclusos.
 
-No checkout de desenvolvimento, `Abrir NexHost Development.cmd` usa `.env.development`, o diretório `data-development` e a porta `3211`. Se necessário, ele prepara os executáveis fixture com o runtime .NET 9. O launcher não lê o `.env` stable; preencha `.env.development` com as credenciais da aplicação Discord de teste para validar o bot.
+No checkout de desenvolvimento, `Abrir NexHost Development.cmd` acompanha a branch atualmente selecionada, usa `.env.development`, o diretório `data-development` e a API na porta `3211`. Se necessário, ele prepara os executáveis fixture com o runtime .NET 9. O launcher não lê o `.env` stable; preencha `.env.development` com as credenciais da aplicação Discord de teste para validar o bot.
+
+Esse launcher inicia Vite em `http://127.0.0.1:5173` com HMR para alterações da web e TypeScript em modo watch para recompilar e reiniciar a API quando o backend mudar. O painel de produção na porta `3210` continua independente. Não abra ao mesmo tempo o NexHost Development instalado pelo Menu Iniciar: os dois ambientes development usam a mesma porta e a mesma aplicação Discord de teste. A janela do launcher mostra os logs; `Ctrl+C` encerra o controlador e os watchers, sem encerrar processos de jogo independentes. Reinícios do backend invalidam a sessão web e podem exigir novo login.
 
 Para um pacote estável instalado a partir do checkout atual, os IDs de cargo ficam no `.env` local:
 
