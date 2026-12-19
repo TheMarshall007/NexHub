@@ -3,7 +3,7 @@ import { SlashCommandBuilder, type SlashCommandStringOption } from "discord.js";
 const serverOption = (option: SlashCommandStringOption) =>
   option.setName("servidor").setDescription("Servidor cadastrado.").setRequired(true).setAutocomplete(true);
 const backupOption = (option: SlashCommandStringOption) =>
-  option.setName("backup").setDescription("Backup para renomear.").setRequired(true).setAutocomplete(true);
+  option.setName("backup").setDescription("Backup para gerenciar.").setRequired(true).setAutocomplete(true);
 
 export const commands = [
   new SlashCommandBuilder().setName("servers").setDescription("Lista os servidores cadastrados e seu estado atual."),
@@ -57,6 +57,12 @@ export const commands = [
         .setMaxLength(80)
         .setRequired(false),
     ),
+  new SlashCommandBuilder()
+    .setName("backup-pin")
+    .setDescription("Fixa ou libera um backup da retenção automática.")
+    .addStringOption(serverOption)
+    .addStringOption(backupOption)
+    .addBooleanOption((option) => option.setName("fixado").setDescription("Manter protegido da retenção e exclusão manual.").setRequired(true)),
   new SlashCommandBuilder()
     .setName("backups")
     .setDescription("Lista os backups disponíveis de um servidor.")

@@ -488,6 +488,50 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(17)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        ALTER TABLE server_backups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0
+          CHECK(pinned IN (0, 1));
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (17, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(18)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        CREATE TABLE server_reminders (
+          id TEXT PRIMARY KEY,
+          server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+          profile_id TEXT,
+          message TEXT NOT NULL CHECK(length(trim(message)) BETWEEN 1 AND 500),
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          completed_by TEXT,
+          completed_at TEXT,
+          FOREIGN KEY (server_id, profile_id) REFERENCES server_profiles(server_id, id) ON DELETE CASCADE
+        ) STRICT;
+        CREATE INDEX server_reminders_open_idx ON server_reminders(server_id, completed_at, created_at DESC);
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (18, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

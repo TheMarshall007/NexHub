@@ -99,6 +99,20 @@ export interface BackupSummary {
   sha256: string;
   kind: "manual" | "restore-safety";
   displayName: string | null;
+  pinned: boolean;
+}
+
+export interface ReminderItem {
+  id: string;
+  serverId: string;
+  serverName: string;
+  profileId: string | null;
+  profileName: string | null;
+  message: string;
+  createdBy: string;
+  createdAt: string;
+  completedBy: string | null;
+  completedAt: string | null;
 }
 
 export interface BackupProgress {
@@ -256,6 +270,15 @@ export const api = {
       `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/name`,
       { method: "PATCH", body: JSON.stringify({ displayName }) },
     ),
+  pinBackup: (serverId: string, backupId: string, pinned: boolean) =>
+    request<{ backup: BackupSummary }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/pin`,
+      { method: "POST", body: JSON.stringify({ pinned }) },
+    ),
+  deleteBackup: (serverId: string, backupId: string) =>
+    request<{ deleted: boolean }>(`/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}`, {
+      method: "DELETE",
+    }),
   restoreBackup: (serverId: string, backupId: string, createSafetyBackup = true) =>
     request<{ backup: BackupSummary; safetyBackup?: BackupSummary; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/restore`,
@@ -288,6 +311,17 @@ export const api = {
     request<{ unreadCount: number }>(`/api/notifications/${id}/read`, { method: "PATCH", body: "{}" }),
   markAllNotificationsRead: () =>
     request<{ markedRead: number; unreadCount: number }>("/api/notifications/read-all", { method: "POST", body: "{}" }),
+  reminders: () => request<{ reminders: ReminderItem[] }>("/api/reminders"),
+  createReminder: (serverId: string, profileId: string | null, message: string) =>
+    request<{ reminder: ReminderItem }>("/api/reminders", {
+      method: "POST",
+      body: JSON.stringify({ serverId, profileId, message }),
+    }),
+  completeReminder: (id: string) =>
+    request<{ completed: boolean }>(`/api/reminders/${encodeURIComponent(id)}/complete`, {
+      method: "PATCH",
+      body: "{}",
+    }),
   root: (action: "add" | "remove", path: string) =>
     request<{ allowedRoots: string[] }>("/api/settings/roots", {
       method: "POST",

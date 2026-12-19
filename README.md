@@ -73,6 +73,10 @@ Os backups podem receber um nome personalizado ao serem criados no painel ou pel
 
 O painel de backups e o comando `/backups` também mostram, por mundo, a última cópia restaurada e quando ela foi criada e aplicada. Esse registro identifica a origem conhecida do save; o mundo pode ter mudado depois que o servidor voltou a rodar. A origem permanece visível mesmo se o arquivo for removido pela retenção.
 
+Backups também podem ser fixados na janela **Gerenciar backups** ou com `/backup-pin`. Um backup fixado fica fora do limite de retenção e não pode ser excluído manualmente enquanto estiver fixado. Ao liberar a fixação, ele volta a participar da retenção normal.
+
+Na página **Notificações**, administradores podem registrar lembretes de configuração para um servidor inteiro ou para um mundo específico. O NexHost apresenta os lembretes antes da inicialização e depois de um desligamento confirmado, tanto na web quanto na resposta do Discord; eles não bloqueiam o servidor e permanecem pendentes até serem marcados como concluídos.
+
 Cada perfil precisa ter `saveDirectory` configurado para permitir backup. O caminho deve estar dentro de `ALLOWED_SERVER_ROOTS`; links simbólicos e saves vazios são recusados. O NexHost não inicia, para ou altera o servidor para criar o backup.
 
 ## Variáveis de ambiente

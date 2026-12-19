@@ -42,7 +42,7 @@ export class DiscordStartNotificationService {
     return id;
   }
 
-  async sendAccepted(requestId: string): Promise<void> {
+  async sendAccepted(requestId: string, reminderMessages: readonly string[] = []): Promise<void> {
     const request = this.getRequest(requestId);
     if (!request) return;
     const server = this.repository.get(request.serverId);
@@ -55,7 +55,8 @@ export class DiscordStartNotificationService {
         target +
         "**. O NexHost está aguardando a confirmação de disponibilidade" +
         world +
-        ".",
+        "." +
+        (reminderMessages.length ? "\n\nLembretes pendentes:\n" + reminderMessages.map((item) => "• " + item).join("\n") : ""),
     );
   }
 
@@ -174,6 +175,8 @@ export class DiscordStartNotificationService {
         "**. " +
         (reason ?? "Falha sem detalhe adicional.");
     }
+    const reminders = this.repository.pendingReminders(request.serverId, request.profileId);
+    if (reminders.length) message += "\n\nLembretes pendentes:\n" + reminders.map((item) => "• " + item.message).join("\n");
     this.repository.audit("discord.server.start.notification-completed", request.serverId, request.requesterId, {
       requestId,
       result,

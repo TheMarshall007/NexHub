@@ -270,8 +270,9 @@ async function startFromDiscord(
 ): Promise<void> {
   const profile = profileForServer(server, profileId);
   const operationId = notificationService?.begin(server, "start", "discord", requesterId, profile.name);
+  const reminderMessages = notificationService?.remind(server, profile.id, "antes da inicialização") ?? [];
   const requestId = notifications.createRequest(server.id, profile.id, requesterId, editOriginal);
-  await notifications.sendAccepted(requestId);
+  await notifications.sendAccepted(requestId, reminderMessages);
   try {
     await processManager.start(server, requesterId, profile.id);
   } catch (error) {
@@ -549,6 +550,27 @@ export function createBot(
         }
         return;
       }
+      if (interaction.commandName === "backup-pin") {
+        if (!canManage(interaction)) {
+          recordPermissionDenial(repository, notificationService, "backup-pin", id, interaction.user.id);
+          await interaction.reply({ content: "Somente gerentes e administradores podem fixar backups.", flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const backupId = interaction.options.getString("backup", true);
+        const pinned = interaction.options.getBoolean("fixado", true);
+        try {
+          const backup = backupService.pin(server.id, backupId, pinned, interaction.user.id);
+          await interaction.reply({
+            content: pinned
+              ? `Backup **${backup.displayName ?? backup.profileName}** fixado. Ele fica fora do limite de retenção e protegido contra exclusão.`
+              : `Backup **${backup.displayName ?? backup.profileName}** liberado para retenção e exclusão manual.`,
+            flags: MessageFlags.Ephemeral,
+          });
+        } catch (error) {
+          await interaction.reply({ content: error instanceof Error ? error.message : "Não foi possível alterar a fixação.", flags: MessageFlags.Ephemeral });
+        }
+        return;
+      }
       if (interaction.commandName === "backups") {
         if (!canManage(interaction)) {
           repository.audit("discord.denied.backups", id, interaction.user.id);
@@ -765,12 +787,21 @@ export function createBot(
           return;
         }
         const operationId = notificationService?.begin(server, interaction.commandName, "discord", interaction.user.id);
+        const activeProfileId = repository.getManagedProcess(server.id)?.profileId;
+        const restartReminders =
+          interaction.commandName === "restart"
+            ? (notificationService?.remind(server, activeProfileId, "antes da inicialização") ?? [])
+            : [];
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
           if (interaction.commandName === "restart") await processManager.restart(server, interaction.user.id);
           else await processManager.stop(server, interaction.user.id);
           const finalState = repository.get(server.id)?.state;
           const confirmed = interaction.commandName === "stop" ? finalState === "OFFLINE" : finalState === "ONLINE";
+          const stopReminders =
+            interaction.commandName === "stop" && confirmed
+              ? (notificationService?.remind(server, activeProfileId, "após desligar") ?? [])
+              : [];
           if (operationId)
             notificationService?.finish(
               operationId,
@@ -779,8 +810,13 @@ export function createBot(
                 ? `Operação confirmada: ${finalState}.`
                 : `Estado ${finalState ?? "desconhecido"}; operação não confirmada.`,
             );
+          const reminderMessages = interaction.commandName === "restart" ? restartReminders : stopReminders;
+          const reminderText = reminderMessages.length
+            ? `\n\nLembretes pendentes:\n${reminderMessages.map((item) => `• ${item}`).join("\n")}`
+            : "";
           await interaction.editReply(
-            interaction.commandName === "restart" ? "Reinicialização concluída." : "Encerramento seguro confirmado.",
+            (interaction.commandName === "restart" ? "Reinicialização concluída." : "Encerramento seguro confirmado.") +
+              reminderText,
           );
         } catch (error) {
           if (operationId)

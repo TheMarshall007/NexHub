@@ -1118,6 +1118,7 @@ textarea:focus-visible {
 .backup-inline-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .backup-inline-form {
@@ -1133,6 +1134,62 @@ textarea:focus-visible {
   min-width: 0;
   min-height: 34px;
   padding: 7px 9px;
+}
+.reminder-manager {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.reminder-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.reminder-message-field {
+  grid-column: 1 / -1;
+}
+.reminder-message-field textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+}
+.reminder-list {
+  display: grid;
+  gap: 8px;
+}
+.reminder-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.reminder-item > div {
+  min-width: 0;
+}
+.reminder-item p {
+  margin: 5px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reminder-item small {
+  color: var(--muted);
+}
+@media (max-width: 640px) {
+  .reminder-form {
+    grid-template-columns: 1fr;
+  }
+  .reminder-message-field {
+    grid-column: auto;
+  }
+  .reminder-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
 .backup-restore-confirm {
   flex: none;

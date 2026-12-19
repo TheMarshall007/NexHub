@@ -126,6 +126,7 @@ export class BackupService {
       sha256: item.sha256,
       kind: item.kind ?? "manual",
       displayName: item.displayName ?? null,
+      pinned: item.pinned ?? false,
     }));
   }
 
@@ -407,6 +408,37 @@ export class BackupService {
     return renamed;
   }
 
+  pin(serverId: string, backupId: string, pinned: boolean, actorId: string): ServerBackupSummary {
+    const backup = this.repository.getBackup(backupId);
+    if (!backup || backup.serverId !== serverId) throw new Error("Backup não encontrado para este servidor.");
+    this.repository.setBackupPinned(backupId, pinned);
+    try {
+      this.repository.audit(pinned ? "server.backup.pinned" : "server.backup.unpinned", serverId, actorId, {
+        profileId: backup.profileId,
+        backupId,
+      });
+    } catch {
+      // Fixar ou liberar nÃ£o deve falhar se o registro de auditoria estiver indisponÃ­vel.
+    }
+    const updated = this.repository.listServerBackups(serverId).find((item) => item.id === backupId);
+    if (!updated) throw new Error("Backup atualizado, mas não foi possível relê-lo.");
+    return updated;
+  }
+
+  async delete(serverId: string, backupId: string, actorId: string): Promise<void> {
+    if (this.getProgress(serverId)) throw new Error("Não é possível excluir enquanto há backup ou restauração em andamento.");
+    const backup = this.repository.getBackup(backupId);
+    if (!backup || backup.serverId !== serverId) throw new Error("Backup não encontrado para este servidor.");
+    if (backup.pinned) throw new Error("Backup fixado não pode ser excluído. Destrave-o primeiro.");
+    const archivePath = await this.resolveBackupArchive(backup);
+    await rm(archivePath, { force: false });
+    this.repository.deleteBackup(backupId);
+    this.repository.audit("server.backup.deleted", serverId, actorId, {
+      profileId: backup.profileId,
+      backupId,
+    });
+  }
+
   private requireOfflineServer(serverId: string) {
     const server = this.repository.get(serverId);
     if (!server || !server.enabled) throw new Error("Servidor não encontrado ou desabilitado.");
@@ -631,10 +663,15 @@ export class BackupService {
   ): Promise<{ removed: number; warning?: string }> {
     const backups = this.repository.listBackups(profileId);
     const maximum = this.getPolicy(profileId).maxBackups;
-    const keep = new Set(protectedIds.slice(0, maximum));
+    const keep = new Set(backups.filter((backup) => backup.pinned).map((backup) => backup.id));
+    const keepWithinLimit = new Set(protectedIds.filter((id) => !keep.has(id)).slice(0, maximum));
+    for (const id of keepWithinLimit) keep.add(id);
+    let retainedUnpinned = keepWithinLimit.size;
     for (const backup of backups) {
-      if (keep.size >= maximum) break;
+      if (backup.pinned || keep.has(backup.id)) continue;
+      if (retainedUnpinned >= maximum) break;
       keep.add(backup.id);
+      retainedUnpinned += 1;
     }
     const expired = backups.filter((backup) => !keep.has(backup.id));
     let removed = 0;
@@ -753,6 +790,7 @@ function summaryOf(record: ServerBackupRecord, profileName: string): ServerBacku
     sha256: record.sha256,
     kind: record.kind ?? "manual",
     displayName: record.displayName ?? null,
+    pinned: record.pinned ?? false,
   };
 }
 

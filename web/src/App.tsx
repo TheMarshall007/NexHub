@@ -27,6 +27,8 @@ import {
   Menu,
   Moon,
   MoreHorizontal,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -52,6 +54,7 @@ import {
   type BackupSummary,
   type NotificationItem,
   type Overview,
+  type ReminderItem,
   type ServerItem,
 } from "./api";
 import { groupBackupsByProfile } from "./backup-groups";
@@ -379,6 +382,8 @@ function BackupManagerModal({
   onCreate,
   onRestore,
   onRename,
+  onPin,
+  onDelete,
   policies,
   onSavePolicy,
   onResetCooldown,
@@ -393,6 +398,8 @@ function BackupManagerModal({
   onCreate: (profileId: string, displayName: string | null) => void;
   onRestore: (backup: BackupSummary, createSafetyBackup: boolean) => void;
   onRename: (backup: BackupSummary, displayName: string | null) => void;
+  onPin: (backup: BackupSummary, pinned: boolean) => void;
+  onDelete: (backup: BackupSummary) => void;
   policies: BackupProfileState[];
   onSavePolicy: (profileId: string, policy: { maxBackups: number; intervalHours: number }) => void;
   onResetCooldown: (profileId: string) => void;
@@ -482,6 +489,8 @@ function BackupManagerModal({
                       <h3>{profile.name}</h3>
                       <small>
                         {profileBackups.length} backup{profileBackups.length === 1 ? "" : "s"}
+                        {profileBackups.some((backup) => backup.pinned) &&
+                          ` · ${profileBackups.filter((backup) => backup.pinned).length} fixado(s), fora do limite`}
                       </small>
                       {profile.restoreOrigin && (
                         <p className="backup-restore-origin">
@@ -574,6 +583,21 @@ function BackupManagerModal({
                               }}
                             >
                               Renomear
+                            </Button>
+                            <Button
+                              disabled={busy || Boolean(progress)}
+                              onClick={() => onPin(backup, !backup.pinned)}
+                              title={backup.pinned ? "Destravar backup" : "Fixar backup fora da retenção"}
+                            >
+                              {backup.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                              {backup.pinned ? "Destravar" : "Fixar"}
+                            </Button>
+                            <Button
+                              disabled={busy || Boolean(progress) || backup.pinned}
+                              onClick={() => onDelete(backup)}
+                              title={backup.pinned ? "Destrave antes de excluir" : "Excluir backup"}
+                            >
+                              <Trash2 size={13} /> Excluir
                             </Button>
                             <Button
                               disabled={!offline || busy || Boolean(progress)}
@@ -1206,6 +1230,10 @@ function App() {
   }>();
   const [logs, setLogs] = useState<Awaited<ReturnType<typeof api.logs>>>();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [reminderServerId, setReminderServerId] = useState("");
+  const [reminderProfileId, setReminderProfileId] = useState("");
+  const [reminderMessage, setReminderMessage] = useState("");
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [notificationsHasMore, setNotificationsHasMore] = useState(false);
   const [backupState, setBackupState] = useState<Awaited<ReturnType<typeof api.backups>>>({
@@ -1238,16 +1266,18 @@ function App() {
   }, [theme]);
 
   const refresh = useCallback(async () => {
-    const [nextOverview, nextSettings, nextLogs, nextBackups] = await Promise.all([
+    const [nextOverview, nextSettings, nextLogs, nextBackups, nextReminders] = await Promise.all([
       api.getOverview(),
       api.getSettings(),
       api.logs(),
       api.backups(),
+      api.reminders(),
     ]);
     setOverview(nextOverview);
     setSettings(nextSettings);
     setLogs(nextLogs);
     setBackupState(nextBackups);
+    setReminders(nextReminders.reminders);
   }, []);
 
   useEffect(() => {
@@ -1286,7 +1316,7 @@ function App() {
       for (const item of result.notifications) seenNotificationIds.current.add(item.id);
       const arrivals = unseen.filter(
         (item) =>
-          item.source === "discord" &&
+          (item.source === "discord" || item.action.startsWith("Lembrete")) &&
           (!initial || Date.parse(item.createdAt) >= openedAt) &&
           (["start", "stop", "restart", "Criar backup", "Restaurar backup", "Consultar jogadores"].some((action) =>
             item.action.toLowerCase().includes(action.toLowerCase()),
@@ -1460,6 +1490,47 @@ function App() {
       await api.renameBackup(server.id, backup.id, displayName);
       setBackupState(await api.serverBackups(server.id));
       showToast(displayName ? "Backup renomeado." : "Nome personalizado removido.");
+    } catch (error) {
+      showToast(error, true);
+    }
+  };
+  const doPinBackup = async (server: ServerItem, backup: BackupSummary, pinned: boolean) => {
+    try {
+      await api.pinBackup(server.id, backup.id, pinned);
+      setBackupState(await api.serverBackups(server.id));
+      showToast(pinned ? "Backup fixado fora da retenção." : "Backup liberado para retenção.");
+    } catch (error) {
+      showToast(error, true);
+    }
+  };
+  const doDeleteBackup = async (server: ServerItem, backup: BackupSummary) => {
+    if (!window.confirm(`Excluir o backup “${backup.displayName || backup.profileName}”?`)) return;
+    try {
+      await api.deleteBackup(server.id, backup.id);
+      setBackupState(await api.serverBackups(server.id));
+      showToast("Backup excluído.");
+    } catch (error) {
+      showToast(error, true);
+    }
+  };
+  const createReminder = async () => {
+    if (!reminderServerId || !reminderMessage.trim()) return;
+    try {
+      await api.createReminder(reminderServerId, reminderProfileId || null, reminderMessage.trim());
+      setReminders((await api.reminders()).reminders);
+      setReminderMessage("");
+      showToast("Lembrete criado.");
+    } catch (error) {
+      showToast(error, true);
+    }
+  };
+  const finishReminder = async (reminder: ReminderItem) => {
+    try {
+      await api.completeReminder(reminder.id);
+      setReminders((current) => current.map((item) =>
+        item.id === reminder.id ? { ...item, completedAt: new Date().toISOString(), completedBy: "local-web" } : item,
+      ));
+      showToast("Lembrete concluído.");
     } catch (error) {
       showToast(error, true);
     }
@@ -2023,6 +2094,47 @@ function App() {
                 </div>
               </div>
               <section className="surface-card table-card">
+                <section className="reminder-manager">
+                  <div className="section-head compact">
+                    <div>
+                      <h2>Lembretes de configuração</h2>
+                      <p>Mostrados depois do desligamento e antes da próxima inicialização.</p>
+                    </div>
+                    <Bell size={18} className="muted-icon" />
+                  </div>
+                  <form className="reminder-form" onSubmit={(event) => { event.preventDefault(); void createReminder(); }}>
+                    <label className="field-label">
+                      Servidor
+                      <select value={reminderServerId} onChange={(event) => { setReminderServerId(event.currentTarget.value); setReminderProfileId(""); }} required>
+                        <option value="">Selecione um servidor</option>
+                        {(overview?.servers ?? []).map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="field-label">
+                      Mundo/save
+                      <select value={reminderProfileId} onChange={(event) => setReminderProfileId(event.currentTarget.value)} disabled={!reminderServerId}>
+                        <option value="">Todos os mundos</option>
+                        {(overview?.servers.find((server) => server.id === reminderServerId)?.profiles ?? []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="field-label reminder-message-field">
+                      O que lembrar?
+                      <textarea maxLength={500} rows={2} value={reminderMessage} onChange={(event) => setReminderMessage(event.currentTarget.value)} placeholder="Ex.: ajustar a configuração de sangue antes da próxima sessão" required />
+                    </label>
+                    <Button variant="primary" disabled={!reminderServerId || !reminderMessage.trim()}><Plus size={15} /> Criar lembrete</Button>
+                  </form>
+                  <div className="reminder-list">
+                    {reminders.filter((item) => !item.completedAt).map((item) => (
+                      <article className="reminder-item" key={item.id}>
+                        <div><strong>{item.serverName}{item.profileName ? ` · ${item.profileName}` : " · todos os mundos"}</strong><p>{item.message}</p><small>Criado em {new Date(item.createdAt).toLocaleString("pt-BR")}</small></div>
+                        <Button onClick={() => void finishReminder(item)}><Check size={14} /> Concluído</Button>
+                      </article>
+                    ))}
+                    {!reminders.some((item) => !item.completedAt) && <p className="empty-inline">Nenhum lembrete pendente.</p>}
+                  </div>
+                </section>
+              </section>
+              <section className="surface-card table-card">
                 <div className="section-head compact">
                   <div>
                     <h2>{unreadNotifications} não lidas</h2>
@@ -2260,6 +2372,8 @@ function App() {
               onCreate={(profileId, displayName) => void doBackup(server, profileId, displayName)}
               onRestore={(backup, createSafetyBackup) => void doRestore(server, backup, createSafetyBackup)}
               onRename={(backup, displayName) => void doRenameBackup(server, backup, displayName)}
+              onPin={(backup, pinned) => void doPinBackup(server, backup, pinned)}
+              onDelete={(backup) => void doDeleteBackup(server, backup)}
               onSavePolicy={(profileId, policy) => void saveBackupPolicy(server, profileId, policy)}
               onResetCooldown={(profileId) => void resetBackupCooldown(server, profileId)}
             />
