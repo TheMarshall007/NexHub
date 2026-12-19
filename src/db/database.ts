@@ -452,6 +452,23 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(15)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        ALTER TABLE server_backups ADD COLUMN display_name TEXT
+          CHECK(display_name IS NULL OR (length(trim(display_name)) BETWEEN 1 AND 80));
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (15, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

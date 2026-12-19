@@ -870,6 +870,7 @@ textarea:focus-visible {
 .backup-row {
   padding: 5px 0;
   border-top: 1px solid var(--border-soft);
+  flex-wrap: wrap;
 }
 .backup-row > span {
   min-width: 0;
@@ -1103,6 +1104,57 @@ textarea:focus-visible {
   background: var(--surface-2);
   border: 1px solid var(--border-soft);
   border-radius: 7px;
+}
+.backup-row-actions,
+.backup-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.backup-inline-form {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+.backup-inline-form input:not([type="checkbox"]) {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 7px 9px;
+}
+.backup-restore-confirm {
+  flex: none;
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.backup-restore-confirm label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.backup-restore-confirm input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.backup-restore-confirm p {
+  margin: 0;
+  color: var(--amber);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.backup-inline-actions {
+  justify-content: flex-end;
 }
 .root-icon {
   color: var(--blue);
