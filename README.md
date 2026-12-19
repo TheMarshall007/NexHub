@@ -31,6 +31,8 @@ npm.cmd run build
 
 No PowerShell, use `npm.cmd` quando a política bloquear `npm.ps1`. O banco e backups ficam em `data/`, ignorados pelo Git.
 
+Para abrir o NexHost estável pela bandeja, use `Abrir NexHost.cmd` na raiz. Esse launcher só inicia em um checkout limpo da branch `main`; ele fixa a configuração do `.env` estável e compila novamente a fonte da `main` quando o controlador não está rodando. Se já houver um controlador ativo, o launcher confere o commit e o hash do build antes de abrir o painel. Em outra branch ou com código local alterado, ele bloqueia a inicialização. Para desenvolver, use `Abrir NexHost Development.cmd` no checkout de desenvolvimento.
+
 ## Configuração do Discord
 
 1. No Discord Developer Portal, crie uma aplicação e um bot. Guarde o token em `.env` como `DISCORD_TOKEN`; nunca o inclua no código, banco, log ou Git.

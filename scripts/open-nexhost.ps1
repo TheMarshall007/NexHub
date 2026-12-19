@@ -3,6 +3,20 @@ $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $ProjectRoot
 
+$Packaged = Test-Path -LiteralPath (Join-Path $ProjectRoot 'channel.txt') -PathType Leaf
+$StableSourceCheckout = -not $Packaged -and $env:NEXHOST_CHANNEL -ne 'development'
+if ($StableSourceCheckout) {
+    . (Join-Path $PSScriptRoot 'stable-source.ps1')
+    $env:NEXHOST_CHANNEL = 'stable'
+    $env:DOTENV_CONFIG_PATH = Join-Path $ProjectRoot '.env'
+    Remove-Item Env:DATA_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:WEB_ADMIN_PORT -ErrorAction SilentlyContinue
+    Get-ChildItem Env: | Where-Object Name -Like 'NEXHOST_FIXTURE_*' | ForEach-Object {
+        Remove-Item -LiteralPath "Env:$($_.Name)" -ErrorAction SilentlyContinue
+    }
+    $StableRevision = Get-NexHostMainRevision -ProjectRoot $ProjectRoot
+}
+
 $EntryPoint = Join-Path $ProjectRoot 'dist\index.js'
 $StartScript = Join-Path $PSScriptRoot 'start.ps1'
 $dataDirectoryScript = Join-Path $PSScriptRoot 'data-directory.ps1'
@@ -26,10 +40,11 @@ if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
 }
 
 $ControllerProcessAlreadyRunning = $false
+$ControllerProcess = $null
 if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
     try {
         $SavedLock = Get-Content -LiteralPath $PidPath -Raw | ConvertFrom-Json
-        Get-Process -Id ([int]$SavedLock.pid) -ErrorAction Stop | Out-Null
+        $ControllerProcess = Get-Process -Id ([int]$SavedLock.pid) -ErrorAction Stop
         $ControllerProcessAlreadyRunning = $true
     }
     catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
@@ -38,6 +53,10 @@ if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
     catch {
         throw "Saved process state could not be validated. Check $PidPath before starting."
     }
+}
+
+if ($StableSourceCheckout -and $ControllerProcessAlreadyRunning) {
+    Assert-NexHostStableProcess -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory -Revision $StableRevision -Process $ControllerProcess
 }
 
 $BuildInputRoots = @(
@@ -61,7 +80,9 @@ $BuildOutputs = @(
 
 $BuildRequired = -not (Test-Path -LiteralPath $EntryPoint -PathType Leaf) -or
     -not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'web\dist\index.html') -PathType Leaf)
-if (-not $BuildRequired -and $BuildInputs.Count -gt 0 -and $BuildOutputs.Count -gt 0) {
+if ($StableSourceCheckout -and -not $ControllerProcessAlreadyRunning) {
+    $BuildRequired = -not (Get-NexHostStableBuildRecord -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory -Revision $StableRevision)
+} elseif (-not $BuildRequired -and $BuildInputs.Count -gt 0 -and $BuildOutputs.Count -gt 0) {
     $LatestInput = ($BuildInputs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
     $LatestOutput = ($BuildOutputs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
     $BuildRequired = $LatestInput -gt $LatestOutput
@@ -76,10 +97,25 @@ if ($BuildRequired) {
         throw 'npm.cmd was not found. Reinstall Node.js 24 LTS.'
     }
 
+    if ($StableSourceCheckout) {
+        $DistPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'dist'))
+        $AllowedRoot = [System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\') + '\'
+        if (-not $DistPath.StartsWith($AllowedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw 'A pasta de build resolvida saiu da raiz do NexHost.'
+        }
+        if (Test-Path -LiteralPath $DistPath) { Remove-Item -LiteralPath $DistPath -Recurse -Force }
+    }
     Write-Host 'Source changes detected. Building NexHost...'
     & npm.cmd run build
     if ($LASTEXITCODE -ne 0) {
         throw "Build failed (exit code $LASTEXITCODE)."
+    }
+    if ($StableSourceCheckout) {
+        if ((Get-NexHostMainRevision -ProjectRoot $ProjectRoot) -ne $StableRevision) {
+            throw 'A main ou os arquivos de código mudaram durante o build. Nenhum controlador foi iniciado; tente novamente.'
+        }
+        New-Item -ItemType Directory -Path $DataDirectory -Force | Out-Null
+        Write-NexHostStableBuildRecord -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory -Revision $StableRevision | Out-Null
     }
     }
 }
