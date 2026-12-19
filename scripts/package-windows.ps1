@@ -36,7 +36,7 @@ New-Item -ItemType Directory -Path $Payload -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $Payload 'runtime') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $Payload 'fixtures') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'dist') -Destination $Payload -Recurse
-Copy-Item -LiteralPath (Join-Path $ProjectRoot 'web\dist') -Destination (Join-Path $Payload 'web') -Recurse
+Copy-Item -LiteralPath (Join-Path $ProjectRoot 'web\dist') -Destination (Join-Path $Payload 'web\dist') -Recurse
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'node_modules') -Destination $Payload -Recurse
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'scripts') -Destination $Payload -Recurse
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'desktop\assets\nexhost.ico') -Destination (Join-Path $Payload 'nexhost.ico')

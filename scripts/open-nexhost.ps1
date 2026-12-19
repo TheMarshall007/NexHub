@@ -4,6 +4,7 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $ProjectRoot
 
 $Packaged = Test-Path -LiteralPath (Join-Path $ProjectRoot 'channel.txt') -PathType Leaf
+$WebIndexPath = Join-Path $ProjectRoot 'web\dist\index.html'
 $StableSourceCheckout = -not $Packaged -and $env:NEXHOST_CHANNEL -ne 'development'
 if ($StableSourceCheckout) {
     . (Join-Path $PSScriptRoot 'stable-source.ps1')
@@ -82,7 +83,7 @@ $BuildOutputs = @(
     ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File }
 
 $BuildRequired = -not (Test-Path -LiteralPath $EntryPoint -PathType Leaf) -or
-    -not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'web\dist\index.html') -PathType Leaf)
+    -not (Test-Path -LiteralPath $WebIndexPath -PathType Leaf)
 if ($StableSourceCheckout -and -not $ControllerProcessAlreadyRunning) {
     $BuildRequired = -not (Get-NexHostStableBuildRecord -ProjectRoot $ProjectRoot -DataDirectory $DataDirectory -Revision $StableRevision)
 } elseif (-not $BuildRequired -and $BuildInputs.Count -gt 0 -and $BuildOutputs.Count -gt 0) {
@@ -92,6 +93,9 @@ if ($StableSourceCheckout -and -not $ControllerProcessAlreadyRunning) {
 }
 
 if ($BuildRequired) {
+    if ($Packaged) {
+        throw 'O pacote NexHost instalado está incompleto: dist/index.js ou web/dist/index.html está ausente. Reinstale o pacote correto.'
+    }
     if ($ControllerProcessAlreadyRunning) {
         Write-Warning 'The source is newer than the compiled build. This running NexHost must be closed and reopened to use the updated version.'
     }
