@@ -31,6 +31,8 @@ npm.cmd run build
 
 No PowerShell, use `npm.cmd` quando a política bloquear `npm.ps1`. O banco e backups ficam em `data/`, ignorados pelo Git.
 
+Para abrir o NexHost estável pela bandeja, use `Abrir NexHost.cmd` na raiz. Esse launcher só inicia em um checkout limpo da branch `main`; ele fixa a configuração do `.env` estável e compila novamente a fonte da `main` quando o controlador não está rodando. Se já houver um controlador ativo, o launcher confere o commit e o hash do build antes de abrir o painel. Em outra branch ou com código local alterado, ele bloqueia a inicialização. Para desenvolver e testar a branch atual com atualização automática, use `Abrir NexHost Development.cmd`.
+
 ## Configuração do Discord
 
 1. No Discord Developer Portal, crie uma aplicação e um bot. Guarde o token em `.env` como `DISCORD_TOKEN`; nunca o inclua no código, banco, log ou Git.
@@ -51,7 +53,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o NexHost e rode `npm.cmd run web:token`; isso invalida sess?es existentes. Para desenvolvimento, `npm.cmd run dev` serve a interface em `http://127.0.0.1:5173` e a API em `127.0.0.1:3210`.
+Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o NexHost e rode `npm.cmd run web:token`; isso invalida sessões existentes. Para desenvolvimento, `Abrir NexHost Development.cmd` (ou `npm.cmd run dev`) usa `.env.development`, `data-development` e a API em `127.0.0.1:3211`; a interface HMR do Vite fica em `http://127.0.0.1:5173`. Alterações web atualizam no navegador sem reiniciar o NexHost; mudanças no backend TypeScript compilam e reiniciam somente a API. Essa reinicialização invalida a sessão web, então talvez seja necessário entrar novamente.
 
 O painel administra cadastros, diretórios autorizados, manutenção, consulta de jogadores, auditoria e estado do Discord. Os cadastros são compartilhados com CLI e bot; valores secretos não são devolvidos à interface.
 
