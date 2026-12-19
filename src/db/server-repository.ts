@@ -18,10 +18,12 @@ export interface ServerBackupRecord {
   sizeBytes: number;
   sha256: string;
   kind?: "manual" | "restore-safety";
+  displayName?: string | null;
 }
 
 export interface ServerBackupSummary extends Omit<ServerBackupRecord, "archivePath"> {
   profileName: string;
+  displayName: string | null;
 }
 
 export interface DiscordStartRequestRecord {
@@ -649,7 +651,7 @@ export class ServerRepository {
     return (
       this.database
         .prepare(
-          `SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind
+          `SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind, display_name
            FROM server_backups WHERE profile_id = ? ORDER BY created_at DESC, id DESC`,
         )
         .all(profileId) as {
@@ -661,6 +663,7 @@ export class ServerRepository {
         size_bytes: number;
         sha256: string;
         kind: "manual" | "restore-safety";
+        display_name: string | null;
       }[]
     ).map((row) => ({
       id: row.id,
@@ -671,6 +674,7 @@ export class ServerRepository {
       sizeBytes: row.size_bytes,
       sha256: row.sha256,
       kind: row.kind,
+      displayName: row.display_name,
     }));
   }
 
@@ -679,7 +683,7 @@ export class ServerRepository {
       this.database
         .prepare(
           `SELECT b.id, b.server_id, b.profile_id, p.name AS profile_name, b.archive_path, b.created_at,
-                  b.size_bytes, b.sha256, b.kind
+                  b.size_bytes, b.sha256, b.kind, b.display_name
            FROM server_backups b JOIN server_profiles p ON p.id = b.profile_id AND p.server_id = b.server_id
            WHERE b.server_id = ? AND (? IS NULL OR b.profile_id = ?)
            ORDER BY b.created_at DESC, b.id DESC`,
@@ -694,6 +698,7 @@ export class ServerRepository {
         size_bytes: number;
         sha256: string;
         kind: "manual" | "restore-safety";
+        display_name: string | null;
       }[]
     ).map((row) => ({
       id: row.id,
@@ -705,13 +710,14 @@ export class ServerRepository {
       sizeBytes: row.size_bytes,
       sha256: row.sha256,
       kind: row.kind,
+      displayName: row.display_name,
     }));
   }
 
   getBackup(id: string): ServerBackupRecord | undefined {
     const row = this.database
       .prepare(
-        "SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind FROM server_backups WHERE id = ?",
+        "SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind, display_name FROM server_backups WHERE id = ?",
       )
       .get(id) as
       | {
@@ -723,6 +729,7 @@ export class ServerRepository {
           size_bytes: number;
           sha256: string;
           kind: "manual" | "restore-safety";
+          display_name: string | null;
         }
       | undefined;
     return row
@@ -735,6 +742,7 @@ export class ServerRepository {
           sizeBytes: row.size_bytes,
           sha256: row.sha256,
           kind: row.kind,
+          displayName: row.display_name,
         }
       : undefined;
   }
@@ -742,8 +750,8 @@ export class ServerRepository {
   addBackup(backup: ServerBackupRecord): void {
     this.database
       .prepare(
-        `INSERT INTO server_backups(id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO server_backups(id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind, display_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         backup.id,
@@ -754,7 +762,12 @@ export class ServerRepository {
         backup.sizeBytes,
         backup.sha256,
         backup.kind ?? "manual",
+        backup.displayName ?? null,
       );
+  }
+
+  setBackupDisplayName(id: string, displayName: string | null): void {
+    this.database.prepare("UPDATE server_backups SET display_name = ? WHERE id = ?").run(displayName, id);
   }
 
   deleteBackup(id: string): void {

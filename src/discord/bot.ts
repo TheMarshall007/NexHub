@@ -12,6 +12,7 @@ import {
   type NewsChannel,
   type TextChannel,
 } from "discord.js";
+import { randomUUID } from "node:crypto";
 import type { ServerRepository } from "../db/server-repository.js";
 import type { ProcessManager } from "../services/process-manager.js";
 import type { BackupService } from "../services/backup-service.js";
@@ -28,26 +29,26 @@ import { createServerDashboardEmbed } from "./server-dashboard.js";
 import { hasDiscordAccess, type DiscordAccess } from "./permissions.js";
 
 let lastPanelFingerprint: string | undefined;
+const pendingBackupProfiles = new Map<
+  string,
+  { serverId: string; userId: string; displayName: string | null; expiresAt: number }
+>();
 
 function access(interaction: { user: { id: string }; member: unknown }, required: DiscordAccess): boolean {
   const member = interaction.member as {
     roles?: { cache?: { keys(): IterableIterator<string> } } | string[];
   };
   const memberRoleIds = Array.isArray(member.roles) ? member.roles : [...(member.roles?.cache?.keys() ?? [])];
-  const policy = config.channel === "development"
-    ? {
-        adminUserIds: [],
-        adminRoleIds: config.adminRoleIds,
-        managerRoleIds: [],
-        viewerRoleIds: [],
-      }
-    : config;
-  return hasDiscordAccess(
-    interaction.user.id,
-    memberRoleIds,
-    required,
-    policy,
-  );
+  const policy =
+    config.channel === "development"
+      ? {
+          adminUserIds: [],
+          adminRoleIds: config.adminRoleIds,
+          managerRoleIds: [],
+          viewerRoleIds: [],
+        }
+      : config;
+  return hasDiscordAccess(interaction.user.id, memberRoleIds, required, policy);
 }
 
 function isAdmin(interaction: { user: { id: string }; member: unknown }): boolean {
@@ -89,7 +90,12 @@ function requiredAccess(interaction: {
     }
   }
   const id = interaction.customId ?? "";
-  if (id.startsWith("sd:profile:") || id.startsWith("sd:restore:") || id.startsWith("sd:action:"))
+  if (
+    id.startsWith("sd:profile:") ||
+    id.startsWith("sd:restore:") ||
+    id.startsWith("sd:rc:") ||
+    id.startsWith("sd:action:")
+  )
     return "manage";
   if (id === "sd:host") return "manage";
   if (id.startsWith("sd:")) return "read";
@@ -144,11 +150,11 @@ async function queryPlayersWithNotification(
   }
 }
 
-function profileSelection(server: ServerRecord, action: "start" | "backup") {
+function profileSelection(server: ServerRecord, action: "start" | "backup", token?: string) {
   return [
     new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
       new StringSelectMenuBuilder()
-        .setCustomId(`sd:profile:${action}:${server.id}`)
+        .setCustomId(`sd:profile:${action}:${server.id}${token ? `:${token}` : ""}`)
         .setPlaceholder("Selecione o mundo")
         .setMinValues(1)
         .setMaxValues(1)
@@ -173,7 +179,11 @@ function backupSelection(server: ServerRecord, backups: ReturnType<BackupService
         .setMaxValues(1)
         .addOptions(
           backups.slice(0, 25).map((backup) => ({
-            label: `${backup.profileName} · ${new Date(backup.createdAt).toLocaleDateString("pt-BR")}`.slice(0, 100),
+            label:
+              `${backup.displayName || backup.profileName} · ${new Date(backup.createdAt).toLocaleDateString("pt-BR")}`.slice(
+                0,
+                100,
+              ),
             description:
               `${backup.kind === "restore-safety" ? "Cópia de segurança" : "Backup"} · ${(backup.sizeBytes / 1024 ** 2).toFixed(1)} MB`.slice(
                 0,
@@ -193,7 +203,7 @@ function formatBackupResult(name: string, result: Awaited<ReturnType<BackupServi
       : `${(result.backup.sizeBytes / 1024).toFixed(0)} KB`;
   const createdAt = new Date(result.backup.createdAt).toLocaleString("pt-BR");
   return [
-    `Backup de **${name}** concluído · ${size} · ${createdAt}.`,
+    `${result.backup.displayName ? `**${result.backup.displayName}** · ` : ""}Backup de **${name}** concluído · ${size} · ${createdAt}.`,
     `Foram removidos ${result.removedOlderBackups} backup(s) antigo(s).`,
     result.retentionWarning,
   ]
@@ -209,7 +219,7 @@ function formatBackupList(serverName: string, backups: ReturnType<BackupService[
         ? `${(backup.sizeBytes / 1024 ** 3).toFixed(1)} GB`
         : `${(backup.sizeBytes / 1024 ** 2).toFixed(1)} MB`;
     const date = new Date(backup.createdAt).toLocaleString("pt-BR");
-    return `• **${backup.profileName}** · ${date} · ${size}${backup.kind === "restore-safety" ? " · cópia de segurança" : ""}`;
+    return `• **${backup.displayName || backup.profileName}** · ${date} · ${size}${backup.kind === "restore-safety" ? " · cópia de segurança" : ""}`;
   });
   return [
     `Backups de **${serverName}**:`,
@@ -221,10 +231,15 @@ function formatBackupList(serverName: string, backups: ReturnType<BackupService[
     .slice(0, 1950);
 }
 
-function formatRestoreResult(result: Awaited<ReturnType<BackupService["restore"]>>): string {
+function formatRestoreResult(
+  result: Awaited<ReturnType<BackupService["restore"]>>,
+  createSafetyBackup: boolean,
+): string {
   const safety = result.safetyBackup
     ? ` Cópia de segurança do estado anterior criada em ${new Date(result.safetyBackup.createdAt).toLocaleString("pt-BR")}.`
-    : "";
+    : createSafetyBackup
+      ? " Não havia save atual para copiar."
+      : " A restauração foi concluída sem cópia de segurança do save anterior e não poderá ser desfeita sem outro backup.";
   return `Mundo **${result.backup.profileName}** restaurado. O servidor permaneceu offline.${safety}${result.warning ? ` ${result.warning}` : ""}`;
 }
 
@@ -368,13 +383,14 @@ export function createBot(
     );
 
     const required = requiredAccess(interaction);
-    const authorized = required === "admin"
-      ? isAdmin(interaction)
-      : required === "manage"
-        ? canManage(interaction)
-        : required === "read"
-          ? canRead(interaction)
-          : true;
+    const authorized =
+      required === "admin"
+        ? isAdmin(interaction)
+        : required === "manage"
+          ? canManage(interaction)
+          : required === "read"
+            ? canRead(interaction)
+            : true;
     if (required && !authorized) {
       const label = interaction.isAutocomplete()
         ? interaction.commandName
@@ -383,20 +399,24 @@ export function createBot(
           : interaction.isMessageComponent()
             ? interaction.customId
             : "componente";
-      const serverId = interaction.isChatInputCommand() || interaction.isAutocomplete()
-        ? interaction.options.getString("servidor")
-        : interaction.isMessageComponent()
-          ? (interaction.customId.split(":").at(-1) ?? null)
-          : null;
+      const serverId =
+        interaction.isChatInputCommand() || interaction.isAutocomplete()
+          ? interaction.options.getString("servidor")
+          : interaction.isMessageComponent()
+            ? interaction.customId.startsWith("sd:profile:backup:")
+              ? (interaction.customId.split(":")[3] ?? null)
+              : (interaction.customId.split(":").at(-1) ?? null)
+            : null;
       if (interaction.isAutocomplete()) {
         await interaction.respond([]);
       } else if (interaction.isRepliable()) {
         repository.audit("discord.permission.denied", serverId, interaction.user.id, { action: label, required });
         recordPermissionDenial(repository, notificationService, String(label), serverId, interaction.user.id);
         await interaction.reply({
-          content: required === "read"
-            ? "Seu cargo não tem permissão para consultar o NexHost."
-            : "Seu cargo não tem permissão para esta ação do NexHost.",
+          content:
+            required === "read"
+              ? "Seu cargo não tem permissão para consultar o NexHost."
+              : "Seu cargo não tem permissão para esta ação do NexHost.",
           flags: MessageFlags.Ephemeral,
         });
       }
@@ -413,6 +433,23 @@ export function createBot(
           .filter((profile) => profile.name.toLocaleLowerCase("pt-BR").includes(typed))
           .slice(0, 25)
           .map((profile) => ({ name: profile.name, value: profile.id }));
+        await interaction.respond(options);
+      } else if (focused.name === "backup") {
+        const serverId = interaction.options.getString("servidor");
+        const options = (serverId ? backupService.list(serverId) : [])
+          .filter((backup) =>
+            `${backup.displayName ?? ""} ${backup.profileName} ${backup.createdAt}`
+              .toLocaleLowerCase("pt-BR")
+              .includes(typed),
+          )
+          .slice(0, 25)
+          .map((backup) => ({
+            name: `${backup.displayName || backup.profileName} · ${new Date(backup.createdAt).toLocaleDateString("pt-BR")}`.slice(
+              0,
+              100,
+            ),
+            value: backup.id,
+          }));
         await interaction.respond(options);
       } else {
         const options = repository
@@ -478,6 +515,26 @@ export function createBot(
         await interaction.reply({ content: "Servidor não encontrado ou desabilitado.", flags: MessageFlags.Ephemeral });
         return;
       }
+      if (interaction.commandName === "backup-rename") {
+        const backupId = interaction.options.getString("backup", true);
+        const displayName = interaction.options.getString("nome")?.trim() || null;
+        try {
+          const renamed = backupService.rename(server.id, backupId, displayName, interaction.user.id);
+          await interaction.reply({
+            content: displayName
+              ? `Backup renomeado para **${renamed.displayName}**.`
+              : "Nome personalizado removido; a identificação automática será usada.",
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+        } catch (error) {
+          await interaction.reply({
+            content: error instanceof Error ? error.message : "Não foi possível renomear o backup.",
+            flags: MessageFlags.Ephemeral,
+          });
+        }
+        return;
+      }
       if (interaction.commandName === "backups") {
         if (!canManage(interaction)) {
           repository.audit("discord.denied.backups", id, interaction.user.id);
@@ -515,7 +572,7 @@ export function createBot(
           return;
         }
         await interaction.reply({
-          content: `Escolha a cópia que será restaurada em **${server.name}**. O servidor precisa estar confirmado OFFLINE; o save atual será preservado automaticamente.`,
+          content: `Escolha o backup para **${server.name}**. O servidor precisa estar confirmado OFFLINE; depois você escolhe se cria uma cópia de segurança do save atual.`,
           components: backupSelection(server, backups),
           flags: MessageFlags.Ephemeral,
         });
@@ -532,10 +589,21 @@ export function createBot(
           return;
         }
         const profileId = interaction.options.getString("mundo") ?? undefined;
+        const displayName = interaction.options.getString("nome")?.trim() || null;
         if (!profileId && server.profiles.length > 1) {
+          const token = randomUUID().replaceAll("-", "").slice(0, 12);
+          for (const [pendingToken, pending] of pendingBackupProfiles) {
+            if (pending.expiresAt <= Date.now()) pendingBackupProfiles.delete(pendingToken);
+          }
+          pendingBackupProfiles.set(token, {
+            serverId: server.id,
+            userId: interaction.user.id,
+            displayName,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
           await interaction.reply({
             content: `Escolha o mundo de **${server.name}** para criar o backup. O servidor precisa estar OFFLINE.`,
-            components: profileSelection(server, "backup"),
+            components: profileSelection(server, "backup", token),
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -547,14 +615,20 @@ export function createBot(
           let lastProgressUpdate = 0;
           let progressUpdates = Promise.resolve();
           const result = await processManager.withOfflineServerLock(server.id, () =>
-            backupService.create(server.id, profile.id, interaction.user.id, (progress) => {
-              if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
-              lastProgressUpdate = Date.now();
-              progressUpdates = progressUpdates
-                .then(() => interaction.editReply(formatBackupProgress(progress)))
-                .then(() => undefined)
-                .catch(() => undefined);
-            }),
+            backupService.create(
+              server.id,
+              profile.id,
+              interaction.user.id,
+              (progress) => {
+                if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+                lastProgressUpdate = Date.now();
+                progressUpdates = progressUpdates
+                  .then(() => interaction.editReply(formatBackupProgress(progress)))
+                  .then(() => undefined)
+                  .catch(() => undefined);
+              },
+              displayName,
+            ),
           );
           await progressUpdates;
           await interaction.editReply(formatBackupResult(profile.name, result));
@@ -721,8 +795,31 @@ export function createBot(
       interaction.user.username,
     );
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith("sd:profile:")) {
-      const [, , action, id] = interaction.customId.split(":");
-      const server = id ? repository.get(id) : undefined;
+      const [, , action, id, token] = interaction.customId.split(":");
+      let serverId = id;
+      let displayName: string | null = null;
+      if (action === "backup" && token) {
+        const pending = pendingBackupProfiles.get(token);
+        if (!pending || pending.expiresAt <= Date.now()) {
+          pendingBackupProfiles.delete(token);
+          await interaction.reply({
+            content: "Esta seleção expirou. Execute /backup novamente.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (pending.userId !== interaction.user.id) {
+          await interaction.reply({
+            content: "Somente quem solicitou o backup pode escolher o mundo nesta seleção.",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        serverId = pending.serverId;
+        displayName = pending.displayName;
+        pendingBackupProfiles.delete(token);
+      }
+      const server = serverId ? repository.get(serverId) : undefined;
       const profileId = interaction.values[0];
       if (!server || !profileId || !server.profiles.some((profile) => profile.id === profileId)) {
         await interaction.reply({ content: "Servidor ou mundo não encontrado.", flags: MessageFlags.Ephemeral });
@@ -768,14 +865,20 @@ export function createBot(
           let lastProgressUpdate = 0;
           let progressUpdates = Promise.resolve();
           const result = await processManager.withOfflineServerLock(server.id, () =>
-            backupService.create(server.id, profile.id, interaction.user.id, (progress) => {
-              if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
-              lastProgressUpdate = Date.now();
-              progressUpdates = progressUpdates
-                .then(() => interaction.editReply(formatBackupProgress(progress)))
-                .then(() => undefined)
-                .catch(() => undefined);
-            }),
+            backupService.create(
+              server.id,
+              profile.id,
+              interaction.user.id,
+              (progress) => {
+                if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+                lastProgressUpdate = Date.now();
+                progressUpdates = progressUpdates
+                  .then(() => interaction.editReply(formatBackupProgress(progress)))
+                  .then(() => undefined)
+                  .catch(() => undefined);
+              },
+              displayName,
+            ),
           );
           await progressUpdates;
           await interaction.editReply(formatBackupResult(profile.name, result));
@@ -814,22 +917,63 @@ export function createBot(
         });
         return;
       }
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.update({
+        content: `Restaurar **${backup.displayName || server.profiles.find((profile) => profile.id === backup.profileId)?.name || "backup"}** em **${server.name}**? Escolha se deseja criar uma cópia de segurança do save atual.`,
+        components: [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`sd:rc:y:${server.id}:${backup.id}`)
+              .setLabel("Restaurar com cópia")
+              .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId(`sd:rc:n:${server.id}:${backup.id}`)
+              .setLabel("Restaurar sem cópia")
+              .setStyle(ButtonStyle.Danger),
+          ),
+        ],
+      });
+      return;
+    }
+    if (interaction.isButton() && interaction.customId.startsWith("sd:rc:")) {
+      const [, , choice, serverId, backupId] = interaction.customId.split(":");
+      const server = serverId ? repository.get(serverId) : undefined;
+      const backup = backupId ? repository.getBackup(backupId) : undefined;
+      if (!server || !backup || backup.serverId !== server.id || !["y", "n"].includes(choice ?? "")) {
+        await interaction.reply({ content: "Servidor ou backup não encontrado.", flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (!canManage(interaction)) {
+        repository.audit("discord.denied.restore", server.id, interaction.user.id);
+        recordPermissionDenial(repository, notificationService, "restore", server.id, interaction.user.id);
+        await interaction.reply({
+          content: "Somente gerentes e administradores podem restaurar backups.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const createSafetyBackup = choice === "y";
+      await interaction.deferUpdate();
       try {
         let lastProgressUpdate = 0;
         let progressUpdates = Promise.resolve();
         const result = await processManager.withOfflineServerLock(server.id, () =>
-          backupService.restore(server.id, backup.id, interaction.user.id, (progress) => {
-            if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
-            lastProgressUpdate = Date.now();
-            progressUpdates = progressUpdates
-              .then(() => interaction.editReply(formatBackupProgress(progress)))
-              .then(() => undefined)
-              .catch(() => undefined);
-          }),
+          backupService.restore(
+            server.id,
+            backup.id,
+            interaction.user.id,
+            (progress) => {
+              if (Date.now() - lastProgressUpdate < 1200 && progress.percent < 100) return;
+              lastProgressUpdate = Date.now();
+              progressUpdates = progressUpdates
+                .then(() => interaction.editReply(formatBackupProgress(progress)))
+                .then(() => undefined)
+                .catch(() => undefined);
+            },
+            createSafetyBackup,
+          ),
         );
         await progressUpdates;
-        await interaction.editReply(formatRestoreResult(result));
+        await interaction.editReply(formatRestoreResult(result, createSafetyBackup));
       } catch (error) {
         const reason = "⏳ Já existe um backup ou restauração em andamento para este servidor.";
         if (

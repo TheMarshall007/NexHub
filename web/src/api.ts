@@ -92,6 +92,7 @@ export interface BackupSummary {
   sizeBytes: number;
   sha256: string;
   kind: "manual" | "restore-safety";
+  displayName: string | null;
 }
 
 export interface BackupProgress {
@@ -200,7 +201,7 @@ export const api = {
       "/api/settings",
     ),
   registerDiscordCommands: () =>
-    request<{ discord: Overview["discord"] }> ("/api/discord/register", { method: "POST", body: "{}" }),
+    request<{ discord: Overview["discord"] }>("/api/discord/register", { method: "POST", body: "{}" }),
   saveServer: (id: string | undefined, data: unknown) =>
     request<{ server: ServerItem }>(id ? `/api/servers/${encodeURIComponent(id)}` : "/api/servers", {
       method: id ? "PUT" : "POST",
@@ -239,15 +240,20 @@ export const api = {
         body: "{}",
       },
     ),
-  createBackup: (serverId: string, profileId: string) =>
+  createBackup: (serverId: string, profileId: string, displayName?: string | null) =>
     request<{ backup: BackupSummary; removedOlderBackups: number; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups`,
-      { method: "POST", body: JSON.stringify({ profileId }) },
+      { method: "POST", body: JSON.stringify({ profileId, displayName }) },
     ),
-  restoreBackup: (serverId: string, backupId: string) =>
+  renameBackup: (serverId: string, backupId: string, displayName: string | null) =>
+    request<{ backup: BackupSummary }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/name`,
+      { method: "PATCH", body: JSON.stringify({ displayName }) },
+    ),
+  restoreBackup: (serverId: string, backupId: string, createSafetyBackup = true) =>
     request<{ backup: BackupSummary; safetyBackup?: BackupSummary; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/restore`,
-      { method: "POST", body: "{}" },
+      { method: "POST", body: JSON.stringify({ createSafetyBackup }) },
     ),
   logs: () =>
     request<{

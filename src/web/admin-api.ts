@@ -374,12 +374,17 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
 
   app.post("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
-    const body = z.object({ profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/) }).safeParse(request.body);
+    const body = z
+      .object({
+        profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/),
+        displayName: z.string().max(80).nullable().optional(),
+      })
+      .safeParse(request.body);
     if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
     if (!body.success) return invalid(reply, "Mundo inválido.");
     try {
       const result = await options.processManager.withOfflineServerLock(id, () =>
-        options.backupService.create(id, body.data.profileId, "local-web"),
+        options.backupService.create(id, body.data.profileId, "local-web", undefined, body.data.displayName),
       );
       return reply.code(201).send({
         backup: options.backupService.list(id).find((item) => item.id === result.backup.id),
@@ -394,13 +399,27 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
   app.post("/api/servers/:id/backups/:backupId/restore", { preHandler: adminPreHandler }, async (request, reply) => {
     const { id, backupId } = request.params as { id: string; backupId: string };
     if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    const body = z.object({ createSafetyBackup: z.boolean().default(true) }).safeParse(request.body ?? {});
+    if (!body.success) return invalid(reply, "Opção de cópia de segurança inválida.");
     try {
       const result = await options.processManager.withOfflineServerLock(id, () =>
-        options.backupService.restore(id, backupId, "local-web"),
+        options.backupService.restore(id, backupId, "local-web", undefined, body.data.createSafetyBackup),
       );
       return { backup: result.backup, safetyBackup: result.safetyBackup, warning: result.warning };
     } catch (error) {
       return invalid(reply, error instanceof Error ? error.message : "Restauração falhou.", 409);
+    }
+  });
+
+  app.patch("/api/servers/:id/backups/:backupId/name", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, backupId } = request.params as { id: string; backupId: string };
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    const body = z.object({ displayName: z.string().max(80).nullable() }).safeParse(request.body);
+    if (!body.success) return invalid(reply, "Nome de backup inválido.");
+    try {
+      return { backup: options.backupService.rename(id, backupId, body.data.displayName, "local-web") };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Não foi possível renomear o backup.", 409);
     }
   });
 
@@ -516,13 +535,15 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
       },
   );
   app.post("/api/discord/register", { preHandler: adminPreHandler }, async (request, reply) => {
-    if (!options.registerDiscordCommands) return invalid(reply, "Registro de comandos Discord não está disponível.", 503);
+    if (!options.registerDiscordCommands)
+      return invalid(reply, "Registro de comandos Discord não está disponível.", 503);
     try {
       await options.registerDiscordCommands();
       options.repository.audit("web.discord.commands.registered", null, "local-web");
       return { discord: options.discordStatus?.() };
     } catch {
-      const safeMessage = "O Discord recusou o registro. Confira as credenciais da aplicação, o servidor e as permissões do bot.";
+      const safeMessage =
+        "O Discord recusou o registro. Confira as credenciais da aplicação, o servidor e as permissões do bot.";
       options.repository.audit("web.discord.commands.registration_failed", null, "local-web", {
         message: "Discord command registration failed",
       });

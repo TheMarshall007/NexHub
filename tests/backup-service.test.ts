@@ -235,6 +235,40 @@ describe("save backups", () => {
     expect(service.list("world-test").map((item) => item.kind)).toContain("restore-safety");
   });
 
+  it("can restore without a persistent safety backup while preserving archive identity", async () => {
+    const { repository, service, saves } = await fixture();
+    const created = await service.create("world-test", "world-main", "manager", undefined, "Release before update");
+    const originalArchive = repository.getBackup(created.backup.id);
+
+    await writeFile(path.join(saves, "map.bin"), "current save to replace");
+    const restored = await service.restore("world-test", created.backup.id, "manager", undefined, false);
+
+    expect(restored.safetyBackup).toBeUndefined();
+    expect(await readFile(path.join(saves, "map.bin"), "utf8")).toBe("restored fixture save");
+    expect(repository.listBackups("world-main")).toHaveLength(1);
+    expect(repository.getBackup(created.backup.id)).toMatchObject({
+      archivePath: originalArchive?.archivePath,
+      sha256: originalArchive?.sha256,
+      displayName: "Release before update",
+    });
+  });
+
+  it("renames a backup without changing its archive path or checksum", async () => {
+    const { repository, service } = await fixture();
+    const created = await service.create("world-test", "world-main", "manager");
+    const original = repository.getBackup(created.backup.id)!;
+
+    const renamed = service.rename("world-test", created.backup.id, "Before mods", "manager");
+    expect(renamed.displayName).toBe("Before mods");
+    expect(repository.getBackup(created.backup.id)).toMatchObject({
+      archivePath: original.archivePath,
+      sha256: original.sha256,
+      displayName: "Before mods",
+    });
+
+    expect(service.rename("world-test", created.backup.id, null, "manager").displayName).toBeNull();
+  });
+
   it("leaves the current save untouched when archive extraction fails", async () => {
     const { repository, service, saves } = await fixture();
     const backup = await service.create("world-test", "world-main", "manager");
