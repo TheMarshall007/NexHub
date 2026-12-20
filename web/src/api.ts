@@ -27,6 +27,12 @@ export interface ServerItem {
     workingDirectory: string;
     saveDirectory?: string;
     args: string[];
+    restoreOrigin?: {
+      backupId: string;
+      backupName: string;
+      backupCreatedAt: string;
+      restoredAt: string;
+    };
   }[];
   activeProfileId: string | null;
   activeProfileName: string | null;
@@ -92,6 +98,21 @@ export interface BackupSummary {
   sizeBytes: number;
   sha256: string;
   kind: "manual" | "restore-safety";
+  displayName: string | null;
+  pinned: boolean;
+}
+
+export interface ReminderItem {
+  id: string;
+  serverId: string;
+  serverName: string;
+  profileId: string | null;
+  profileName: string | null;
+  message: string;
+  createdBy: string;
+  createdAt: string;
+  completedBy: string | null;
+  completedAt: string | null;
 }
 
 export interface BackupProgress {
@@ -200,7 +221,7 @@ export const api = {
       "/api/settings",
     ),
   registerDiscordCommands: () =>
-    request<{ discord: Overview["discord"] }> ("/api/discord/register", { method: "POST", body: "{}" }),
+    request<{ discord: Overview["discord"] }>("/api/discord/register", { method: "POST", body: "{}" }),
   saveServer: (id: string | undefined, data: unknown) =>
     request<{ server: ServerItem }>(id ? `/api/servers/${encodeURIComponent(id)}` : "/api/servers", {
       method: id ? "PUT" : "POST",
@@ -239,15 +260,29 @@ export const api = {
         body: "{}",
       },
     ),
-  createBackup: (serverId: string, profileId: string) =>
+  createBackup: (serverId: string, profileId: string, displayName?: string | null) =>
     request<{ backup: BackupSummary; removedOlderBackups: number; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups`,
-      { method: "POST", body: JSON.stringify({ profileId }) },
+      { method: "POST", body: JSON.stringify({ profileId, displayName }) },
     ),
-  restoreBackup: (serverId: string, backupId: string) =>
+  renameBackup: (serverId: string, backupId: string, displayName: string | null) =>
+    request<{ backup: BackupSummary }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/name`,
+      { method: "PATCH", body: JSON.stringify({ displayName }) },
+    ),
+  pinBackup: (serverId: string, backupId: string, pinned: boolean) =>
+    request<{ backup: BackupSummary }>(
+      `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/pin`,
+      { method: "POST", body: JSON.stringify({ pinned }) },
+    ),
+  deleteBackup: (serverId: string, backupId: string) =>
+    request<{ deleted: boolean }>(`/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}`, {
+      method: "DELETE",
+    }),
+  restoreBackup: (serverId: string, backupId: string, createSafetyBackup = true) =>
     request<{ backup: BackupSummary; safetyBackup?: BackupSummary; warning?: string }>(
       `/api/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/restore`,
-      { method: "POST", body: "{}" },
+      { method: "POST", body: JSON.stringify({ createSafetyBackup }) },
     ),
   logs: () =>
     request<{
@@ -276,6 +311,17 @@ export const api = {
     request<{ unreadCount: number }>(`/api/notifications/${id}/read`, { method: "PATCH", body: "{}" }),
   markAllNotificationsRead: () =>
     request<{ markedRead: number; unreadCount: number }>("/api/notifications/read-all", { method: "POST", body: "{}" }),
+  reminders: () => request<{ reminders: ReminderItem[] }>("/api/reminders"),
+  createReminder: (serverId: string, profileId: string | null, message: string) =>
+    request<{ reminder: ReminderItem }>("/api/reminders", {
+      method: "POST",
+      body: JSON.stringify({ serverId, profileId, message }),
+    }),
+  completeReminder: (id: string) =>
+    request<{ completed: boolean }>(`/api/reminders/${encodeURIComponent(id)}/complete`, {
+      method: "PATCH",
+      body: "{}",
+    }),
   root: (action: "add" | "remove", path: string) =>
     request<{ allowedRoots: string[] }>("/api/settings/roots", {
       method: "POST",

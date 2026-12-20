@@ -196,7 +196,15 @@ export type ServerConfig = z.infer<typeof serverConfigSchema>;
 export type ServerConfigInput = z.input<typeof serverConfigSchema>;
 export type ServerState = z.infer<typeof serverStateSchema>;
 
-export interface ServerRecord extends ServerConfig {
+export interface ServerProfileRestoreOrigin {
+  backupId: string;
+  backupName: string;
+  backupCreatedAt: string;
+  restoredAt: string;
+}
+
+export interface ServerRecord extends Omit<ServerConfig, "profiles"> {
+  profiles: (ServerConfig["profiles"][number] & { restoreOrigin?: ServerProfileRestoreOrigin })[];
   state: ServerState;
   createdAt: string;
   updatedAt: string;

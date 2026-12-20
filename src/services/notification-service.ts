@@ -91,6 +91,23 @@ export class NotificationService {
     return operationId;
   }
 
+  remind(server: ServerRecord, profileId: string | undefined, moment: "após desligar" | "antes da inicialização"): string[] {
+    const reminders = this.repository.pendingReminders(server.id, profileId);
+    if (!reminders.length) return [];
+    const profileName = server.profiles.find((profile) => profile.id === profileId)?.name;
+    const messages = reminders.map((reminder) => reminder.message);
+    this.event({
+      server,
+      ...(profileName ? { profileName } : {}),
+      action: `Lembrete ${moment}`,
+      source: "system",
+      actor: "NexHost",
+      status: "warning",
+      message: messages.map((message) => `• ${message}`).join(" "),
+    });
+    return messages;
+  }
+
   finish(operationId: string, status: NotificationStatus, message: string): void {
     this.repository.updateNotification(operationId, status, safeMessage(message));
     const notification = this.repository.listNotifications(100).find((item) => item.operationId === operationId);

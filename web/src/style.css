@@ -800,6 +800,15 @@ textarea:focus-visible {
   color: var(--subtle);
   font-size: 10px;
 }
+.backup-restore-origin {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.backup-restore-origin strong {
+  color: var(--text);
+}
 .backup-policy-controls {
   display: flex;
   align-items: end;
@@ -870,6 +879,7 @@ textarea:focus-visible {
 .backup-row {
   padding: 5px 0;
   border-top: 1px solid var(--border-soft);
+  flex-wrap: wrap;
 }
 .backup-row > span {
   min-width: 0;
@@ -1103,6 +1113,149 @@ textarea:focus-visible {
   background: var(--surface-2);
   border: 1px solid var(--border-soft);
   border-radius: 7px;
+}
+.backup-row-actions,
+.backup-inline-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.backup-inline-form {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+.backup-inline-form input:not([type="checkbox"]) {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 7px 9px;
+}
+.reminder-manager {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.reminder-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(3 7 14 / 78%);
+  backdrop-filter: blur(5px);
+}
+.reminder-modal {
+  width: min(520px, 100%);
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.reminder-modal h2 {
+  margin: 8px 0 14px;
+}
+.reminder-modal > p:not(.eyebrow) {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.reminder-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+}
+.reminder-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.reminder-message-field {
+  grid-column: 1 / -1;
+}
+.reminder-message-field textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+}
+.reminder-list {
+  display: grid;
+  gap: 8px;
+}
+.reminder-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.reminder-item > div {
+  min-width: 0;
+}
+.reminder-item p {
+  margin: 5px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reminder-item small {
+  color: var(--muted);
+}
+@media (max-width: 640px) {
+  .reminder-form {
+    grid-template-columns: 1fr;
+  }
+  .reminder-message-field {
+    grid-column: auto;
+  }
+  .reminder-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+.backup-restore-confirm {
+  flex: none;
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.backup-restore-confirm label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.backup-restore-confirm input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.backup-restore-confirm p {
+  margin: 0;
+  color: var(--amber);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.backup-inline-actions {
+  justify-content: flex-end;
 }
 .root-icon {
   color: var(--blue);

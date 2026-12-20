@@ -18,10 +18,24 @@ export interface ServerBackupRecord {
   sizeBytes: number;
   sha256: string;
   kind?: "manual" | "restore-safety";
+  displayName?: string | null;
+  pinned?: boolean;
 }
 
 export interface ServerBackupSummary extends Omit<ServerBackupRecord, "archivePath"> {
   profileName: string;
+  displayName: string | null;
+}
+
+export interface ServerReminderRecord {
+  id: string;
+  serverId: string;
+  profileId: string | null;
+  message: string;
+  createdBy: string;
+  createdAt: string;
+  completedBy: string | null;
+  completedAt: string | null;
 }
 
 export interface DiscordStartRequestRecord {
@@ -225,8 +239,12 @@ export class ServerRepository {
   private withProfiles(server: ServerRecord): ServerRecord {
     const profiles = this.database
       .prepare(
-        `SELECT id, name, executable_path, working_directory, save_directory, args_json
-         FROM server_profiles WHERE server_id = ? ORDER BY is_default DESC, name COLLATE NOCASE`,
+        `SELECT p.id, p.name, p.executable_path, p.working_directory, p.save_directory, p.args_json,
+                p.last_restored_backup_id, COALESCE(b.display_name, p.last_restored_backup_name) AS last_restored_backup_name,
+                p.last_restored_backup_created_at, p.last_restored_at
+         FROM server_profiles p
+         LEFT JOIN server_backups b ON b.id = p.last_restored_backup_id
+         WHERE p.server_id = ? ORDER BY p.is_default DESC, p.name COLLATE NOCASE`,
       )
       .all(server.id) as {
       id: string;
@@ -235,6 +253,10 @@ export class ServerRepository {
       working_directory: string;
       save_directory: string | null;
       args_json: string;
+      last_restored_backup_id: string | null;
+      last_restored_backup_name: string | null;
+      last_restored_backup_created_at: string | null;
+      last_restored_at: string | null;
     }[];
     if (profiles.length === 0) return server;
     const configured = serverConfigSchema.parse({
@@ -248,7 +270,41 @@ export class ServerRepository {
         args: JSON.parse(profile.args_json) as string[],
       })),
     });
-    return { ...server, ...configured } as ServerRecord;
+    return {
+      ...server,
+      ...configured,
+      profiles: configured.profiles.map((profile, index) => {
+        const row = profiles[index]!;
+        return {
+          ...profile,
+          ...(row.last_restored_backup_id && row.last_restored_backup_name && row.last_restored_backup_created_at && row.last_restored_at
+            ? {
+                restoreOrigin: {
+                  backupId: row.last_restored_backup_id,
+                  backupName: row.last_restored_backup_name,
+                  backupCreatedAt: row.last_restored_backup_created_at,
+                  restoredAt: row.last_restored_at,
+                },
+              }
+            : {}),
+        };
+      }),
+    } as ServerRecord;
+  }
+
+  setProfileRestoreOrigin(
+    profileId: string,
+    origin: { backupId: string; backupName: string; backupCreatedAt: string; restoredAt: string },
+  ): void {
+    const result = this.database
+      .prepare(`
+        UPDATE server_profiles
+        SET last_restored_backup_id = ?, last_restored_backup_name = ?,
+            last_restored_backup_created_at = ?, last_restored_at = ?
+        WHERE id = ?
+      `)
+      .run(origin.backupId, origin.backupName, origin.backupCreatedAt, origin.restoredAt, profileId);
+    if (result.changes !== 1) throw new Error("O mundo restaurado não foi encontrado para registrar sua origem.");
   }
 
   private saveProfiles(server: ServerConfig): void {
@@ -649,7 +705,7 @@ export class ServerRepository {
     return (
       this.database
         .prepare(
-          `SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind
+          `SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind, display_name, pinned
            FROM server_backups WHERE profile_id = ? ORDER BY created_at DESC, id DESC`,
         )
         .all(profileId) as {
@@ -661,6 +717,8 @@ export class ServerRepository {
         size_bytes: number;
         sha256: string;
         kind: "manual" | "restore-safety";
+        display_name: string | null;
+        pinned: number;
       }[]
     ).map((row) => ({
       id: row.id,
@@ -671,6 +729,8 @@ export class ServerRepository {
       sizeBytes: row.size_bytes,
       sha256: row.sha256,
       kind: row.kind,
+      displayName: row.display_name,
+      pinned: row.pinned === 1,
     }));
   }
 
@@ -679,7 +739,7 @@ export class ServerRepository {
       this.database
         .prepare(
           `SELECT b.id, b.server_id, b.profile_id, p.name AS profile_name, b.archive_path, b.created_at,
-                  b.size_bytes, b.sha256, b.kind
+                  b.size_bytes, b.sha256, b.kind, b.display_name, b.pinned
            FROM server_backups b JOIN server_profiles p ON p.id = b.profile_id AND p.server_id = b.server_id
            WHERE b.server_id = ? AND (? IS NULL OR b.profile_id = ?)
            ORDER BY b.created_at DESC, b.id DESC`,
@@ -694,6 +754,8 @@ export class ServerRepository {
         size_bytes: number;
         sha256: string;
         kind: "manual" | "restore-safety";
+        display_name: string | null;
+        pinned: number;
       }[]
     ).map((row) => ({
       id: row.id,
@@ -705,13 +767,15 @@ export class ServerRepository {
       sizeBytes: row.size_bytes,
       sha256: row.sha256,
       kind: row.kind,
+      displayName: row.display_name,
+      pinned: row.pinned === 1,
     }));
   }
 
   getBackup(id: string): ServerBackupRecord | undefined {
     const row = this.database
       .prepare(
-        "SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind FROM server_backups WHERE id = ?",
+        "SELECT id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind, display_name, pinned FROM server_backups WHERE id = ?",
       )
       .get(id) as
       | {
@@ -723,6 +787,8 @@ export class ServerRepository {
           size_bytes: number;
           sha256: string;
           kind: "manual" | "restore-safety";
+          display_name: string | null;
+          pinned: number;
         }
       | undefined;
     return row
@@ -735,6 +801,8 @@ export class ServerRepository {
           sizeBytes: row.size_bytes,
           sha256: row.sha256,
           kind: row.kind,
+          displayName: row.display_name,
+          pinned: row.pinned === 1,
         }
       : undefined;
   }
@@ -742,8 +810,8 @@ export class ServerRepository {
   addBackup(backup: ServerBackupRecord): void {
     this.database
       .prepare(
-        `INSERT INTO server_backups(id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO server_backups(id, server_id, profile_id, archive_path, created_at, size_bytes, sha256, kind, display_name, pinned)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         backup.id,
@@ -754,11 +822,71 @@ export class ServerRepository {
         backup.sizeBytes,
         backup.sha256,
         backup.kind ?? "manual",
+        backup.displayName ?? null,
+        backup.pinned ? 1 : 0,
       );
   }
 
+  setBackupDisplayName(id: string, displayName: string | null): void {
+    this.database.prepare("UPDATE server_backups SET display_name = ? WHERE id = ?").run(displayName, id);
+  }
+
+  setBackupPinned(id: string, pinned: boolean): void {
+    const result = this.database.prepare("UPDATE server_backups SET pinned = ? WHERE id = ?").run(pinned ? 1 : 0, id);
+    if (result.changes !== 1) throw new Error("Backup não encontrado.");
+  }
+
   deleteBackup(id: string): void {
-    this.database.prepare("DELETE FROM server_backups WHERE id = ?").run(id);
+    const result = this.database.prepare("DELETE FROM server_backups WHERE id = ? AND pinned = 0").run(id);
+    if (result.changes !== 1) throw new Error("Backup fixado não pode ser excluído. Destrave-o primeiro.");
+  }
+
+  addReminder(input: Pick<ServerReminderRecord, "id" | "serverId" | "profileId" | "message" | "createdBy">): void {
+    this.database
+      .prepare(
+        "INSERT INTO server_reminders(id, server_id, profile_id, message, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(input.id, input.serverId, input.profileId, input.message.trim(), input.createdBy, new Date().toISOString());
+  }
+
+  listReminders(serverId?: string, includeCompleted = true): ServerReminderRecord[] {
+    const rows = this.database
+      .prepare(`
+        SELECT id, server_id, profile_id, message, created_by, created_at, completed_by, completed_at
+        FROM server_reminders
+        WHERE (? IS NULL OR server_id = ?) AND (? = 1 OR completed_at IS NULL)
+        ORDER BY completed_at IS NOT NULL, created_at DESC
+      `)
+      .all(serverId ?? null, serverId ?? null, includeCompleted ? 1 : 0) as {
+      id: string;
+      server_id: string;
+      profile_id: string | null;
+      message: string;
+      created_by: string;
+      created_at: string;
+      completed_by: string | null;
+      completed_at: string | null;
+    }[];
+    return rows.map((row) => ({
+      id: row.id,
+      serverId: row.server_id,
+      profileId: row.profile_id,
+      message: row.message,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+      completedBy: row.completed_by,
+      completedAt: row.completed_at,
+    }));
+  }
+
+  pendingReminders(serverId: string, profileId?: string): ServerReminderRecord[] {
+    return this.listReminders(serverId, false).filter((item) => !item.profileId || item.profileId === profileId);
+  }
+
+  completeReminder(id: string, actor: string): boolean {
+    return this.database
+      .prepare("UPDATE server_reminders SET completed_by = ?, completed_at = ? WHERE id = ? AND completed_at IS NULL")
+      .run(actor, new Date().toISOString(), id).changes === 1;
   }
 
   hasBackups(serverId: string): boolean {

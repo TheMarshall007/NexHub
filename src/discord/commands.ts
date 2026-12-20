@@ -2,6 +2,8 @@ import { SlashCommandBuilder, type SlashCommandStringOption } from "discord.js";
 
 const serverOption = (option: SlashCommandStringOption) =>
   option.setName("servidor").setDescription("Servidor cadastrado.").setRequired(true).setAutocomplete(true);
+const backupOption = (option: SlashCommandStringOption) =>
+  option.setName("backup").setDescription("Backup para gerenciar.").setRequired(true).setAutocomplete(true);
 
 export const commands = [
   new SlashCommandBuilder().setName("servers").setDescription("Lista os servidores cadastrados e seu estado atual."),
@@ -35,7 +37,32 @@ export const commands = [
     .addStringOption(serverOption)
     .addStringOption((option) =>
       option.setName("mundo").setDescription("Mundo/save para copiar.").setRequired(false).setAutocomplete(true),
+    )
+    .addStringOption((option) =>
+      option
+        .setName("nome")
+        .setDescription("Nome opcional para identificar o backup.")
+        .setMaxLength(80)
+        .setRequired(false),
     ),
+  new SlashCommandBuilder()
+    .setName("backup-rename")
+    .setDescription("Renomeia um backup existente.")
+    .addStringOption(serverOption)
+    .addStringOption(backupOption)
+    .addStringOption((option) =>
+      option
+        .setName("nome")
+        .setDescription("Novo nome; deixe vazio para voltar ao nome automático.")
+        .setMaxLength(80)
+        .setRequired(false),
+    ),
+  new SlashCommandBuilder()
+    .setName("backup-pin")
+    .setDescription("Fixa ou libera um backup da retenção automática.")
+    .addStringOption(serverOption)
+    .addStringOption(backupOption)
+    .addBooleanOption((option) => option.setName("fixado").setDescription("Manter protegido da retenção e exclusão manual.").setRequired(true)),
   new SlashCommandBuilder()
     .setName("backups")
     .setDescription("Lista os backups disponíveis de um servidor.")
@@ -48,7 +75,11 @@ export const commands = [
     .setDescription("Restaura um backup de um mundo offline.")
     .addStringOption(serverOption)
     .addStringOption((option) =>
-      option.setName("mundo").setDescription("Filtra os backups pelo mundo/save.").setRequired(false).setAutocomplete(true),
+      option
+        .setName("mundo")
+        .setDescription("Filtra os backups pelo mundo/save.")
+        .setRequired(false)
+        .setAutocomplete(true),
     ),
   new SlashCommandBuilder()
     .setName("stop")

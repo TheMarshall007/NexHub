@@ -452,6 +452,86 @@ export function migrateDatabase(database: Database.Database): void {
       throw error;
     }
   }
+
+  if (!hasMigration(15)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        ALTER TABLE server_backups ADD COLUMN display_name TEXT
+          CHECK(display_name IS NULL OR (length(trim(display_name)) BETWEEN 1 AND 80));
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (15, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(16)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        ALTER TABLE server_profiles ADD COLUMN last_restored_backup_id TEXT;
+        ALTER TABLE server_profiles ADD COLUMN last_restored_backup_name TEXT;
+        ALTER TABLE server_profiles ADD COLUMN last_restored_backup_created_at TEXT;
+        ALTER TABLE server_profiles ADD COLUMN last_restored_at TEXT;
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (16, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(17)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        ALTER TABLE server_backups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0
+          CHECK(pinned IN (0, 1));
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (17, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  if (!hasMigration(18)) {
+    database.exec("BEGIN IMMEDIATE;");
+    try {
+      database.exec(`
+        CREATE TABLE server_reminders (
+          id TEXT PRIMARY KEY,
+          server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+          profile_id TEXT,
+          message TEXT NOT NULL CHECK(length(trim(message)) BETWEEN 1 AND 500),
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          completed_by TEXT,
+          completed_at TEXT,
+          FOREIGN KEY (server_id, profile_id) REFERENCES server_profiles(server_id, id) ON DELETE CASCADE
+        ) STRICT;
+        CREATE INDEX server_reminders_open_idx ON server_reminders(server_id, completed_at, created_at DESC);
+      `);
+      database
+        .prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (18, ?)")
+        .run(new Date().toISOString());
+      database.exec("COMMIT;");
+    } catch (error) {
+      database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
 }
 
 export async function createBackup(database: Database.Database, destination: string): Promise<void> {

@@ -73,6 +73,7 @@ export interface BackupServiceOptions {
 type BackupProgressListener = (progress: BackupProgress) => void;
 type ArchiveOptions = {
   kind: "manual" | "restore-safety";
+  displayName?: string | null;
   checkCooldown: boolean;
   prune: boolean;
   protectedBackupIds?: readonly string[];
@@ -124,6 +125,8 @@ export class BackupService {
       sizeBytes: item.sizeBytes,
       sha256: item.sha256,
       kind: item.kind ?? "manual",
+      displayName: item.displayName ?? null,
+      pinned: item.pinned ?? false,
     }));
   }
 
@@ -197,11 +200,14 @@ export class BackupService {
     profileId: string,
     actorId: string,
     onProgress?: (progress: BackupProgress) => void,
+    displayName?: string | null,
   ): Promise<CreatedServerBackup> {
+    const normalizedDisplayName = normalizeBackupDisplayName(displayName);
     const operation = this.begin(serverId, profileId, "backup", actorId, onProgress);
     try {
       const created = await this.createArchiveRecord(serverId, profileId, actorId, operation, {
         kind: "manual",
+        displayName: normalizedDisplayName,
         checkCooldown: true,
         prune: true,
         ...(onProgress ? { onProgress } : {}),
@@ -224,6 +230,7 @@ export class BackupService {
     backupId: string,
     actorId: string,
     onProgress?: (progress: BackupProgress) => void,
+    createSafetyBackup = true,
   ): Promise<RestoredServerBackup> {
     const selected = this.repository.getBackup(backupId);
     if (!selected || selected.serverId !== serverId) throw new Error("Backup não encontrado para este servidor.");
@@ -265,7 +272,7 @@ export class BackupService {
       if (restoredTree.files === 0) throw new Error("O backup não contém arquivos de save; nada foi restaurado.");
 
       const currentExists = await directoryExists(target.saveDirectory);
-      if (currentExists) {
+      if (currentExists && createSafetyBackup) {
         const currentTree = await inspectSaveTree(target.saveDirectory);
         if (currentTree.files === 0) throw new Error("O save atual está vazio; restauração cancelada por segurança.");
         this.update(
@@ -322,10 +329,21 @@ export class BackupService {
       const retention = await this.prune(profile.id, keep);
       if (retention.warning) warning = [warning, retention.warning].filter(Boolean).join(" ");
       try {
+        this.repository.setProfileRestoreOrigin(profile.id, {
+          backupId: selected.id,
+          backupName: selected.displayName || profile.name,
+          backupCreatedAt: selected.createdAt,
+          restoredAt: new Date().toISOString(),
+        });
+      } catch {
+        warning = [warning, "O mundo foi restaurado, mas sua origem não pôde ser registrada."].filter(Boolean).join(" ");
+      }
+      try {
         this.repository.audit("server.backup.restored", serverId, actorId, {
           profileId: profile.id,
           backupId: selected.id,
           safetyBackupId: safetyBackup?.id ?? null,
+          createSafetyBackup: Boolean(safetyBackup),
         });
       } catch {
         warning = [warning, "O mundo foi restaurado, mas o evento não pôde ser registrado na auditoria."]
@@ -368,6 +386,57 @@ export class BackupService {
       this.finish(operation, "failed", message, onProgress);
       throw new Error(message);
     }
+  }
+
+  rename(serverId: string, backupId: string, displayName: string | null, actorId: string): ServerBackupSummary {
+    const backup = this.repository.getBackup(backupId);
+    if (!backup || backup.serverId !== serverId) throw new Error("Backup não encontrado para este servidor.");
+    const normalizedDisplayName = normalizeBackupDisplayName(displayName);
+    this.repository.setBackupDisplayName(backupId, normalizedDisplayName);
+    try {
+      this.repository.audit("server.backup.renamed", serverId, actorId, {
+        profileId: backup.profileId,
+        backupId,
+        previousDisplayName: backup.displayName ?? null,
+        displayName: normalizedDisplayName,
+      });
+    } catch {
+      // A alteração do nome não deve falhar porque a auditoria está temporariamente indisponível.
+    }
+    const renamed = this.repository.listServerBackups(serverId).find((item) => item.id === backupId);
+    if (!renamed) throw new Error("Backup atualizado, mas não foi possível relê-lo.");
+    return renamed;
+  }
+
+  pin(serverId: string, backupId: string, pinned: boolean, actorId: string): ServerBackupSummary {
+    const backup = this.repository.getBackup(backupId);
+    if (!backup || backup.serverId !== serverId) throw new Error("Backup não encontrado para este servidor.");
+    this.repository.setBackupPinned(backupId, pinned);
+    try {
+      this.repository.audit(pinned ? "server.backup.pinned" : "server.backup.unpinned", serverId, actorId, {
+        profileId: backup.profileId,
+        backupId,
+      });
+    } catch {
+      // Fixar ou liberar nÃ£o deve falhar se o registro de auditoria estiver indisponÃ­vel.
+    }
+    const updated = this.repository.listServerBackups(serverId).find((item) => item.id === backupId);
+    if (!updated) throw new Error("Backup atualizado, mas não foi possível relê-lo.");
+    return updated;
+  }
+
+  async delete(serverId: string, backupId: string, actorId: string): Promise<void> {
+    if (this.getProgress(serverId)) throw new Error("Não é possível excluir enquanto há backup ou restauração em andamento.");
+    const backup = this.repository.getBackup(backupId);
+    if (!backup || backup.serverId !== serverId) throw new Error("Backup não encontrado para este servidor.");
+    if (backup.pinned) throw new Error("Backup fixado não pode ser excluído. Destrave-o primeiro.");
+    const archivePath = await this.resolveBackupArchive(backup);
+    await rm(archivePath, { force: false });
+    this.repository.deleteBackup(backupId);
+    this.repository.audit("server.backup.deleted", serverId, actorId, {
+      profileId: backup.profileId,
+      backupId,
+    });
   }
 
   private requireOfflineServer(serverId: string) {
@@ -491,6 +560,7 @@ export class BackupService {
         sizeBytes: details.sizeBytes,
         sha256: details.sha256,
         kind: options.kind,
+        displayName: options.displayName ?? null,
       };
       this.repository.addBackup(backup);
       persisted = true;
@@ -593,10 +663,15 @@ export class BackupService {
   ): Promise<{ removed: number; warning?: string }> {
     const backups = this.repository.listBackups(profileId);
     const maximum = this.getPolicy(profileId).maxBackups;
-    const keep = new Set(protectedIds.slice(0, maximum));
+    const keep = new Set(backups.filter((backup) => backup.pinned).map((backup) => backup.id));
+    const keepWithinLimit = new Set(protectedIds.filter((id) => !keep.has(id)).slice(0, maximum));
+    for (const id of keepWithinLimit) keep.add(id);
+    let retainedUnpinned = keepWithinLimit.size;
     for (const backup of backups) {
-      if (keep.size >= maximum) break;
+      if (backup.pinned || keep.has(backup.id)) continue;
+      if (retainedUnpinned >= maximum) break;
       keep.add(backup.id);
+      retainedUnpinned += 1;
     }
     const expired = backups.filter((backup) => !keep.has(backup.id));
     let removed = 0;
@@ -714,7 +789,18 @@ function summaryOf(record: ServerBackupRecord, profileName: string): ServerBacku
     sizeBytes: record.sizeBytes,
     sha256: record.sha256,
     kind: record.kind ?? "manual",
+    displayName: record.displayName ?? null,
+    pinned: record.pinned ?? false,
   };
+}
+
+function normalizeBackupDisplayName(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const normalized = value.trim();
+  if (!normalized) return null;
+  if (normalized.length > 80) throw new Error("O nome do backup deve ter no máximo 80 caracteres.");
+  if (/[\u0000-\u001f\u007f]/.test(normalized)) throw new Error("O nome do backup contém caracteres inválidos.");
+  return normalized;
 }
 
 function isWithin(parent: string, candidate: string): boolean {

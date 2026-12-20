@@ -31,7 +31,7 @@ npm.cmd run build
 
 No PowerShell, use `npm.cmd` quando a política bloquear `npm.ps1`. O banco e backups ficam em `data/`, ignorados pelo Git.
 
-Para abrir o NexHost estável pela bandeja, use `Abrir NexHost.cmd` na raiz. Esse launcher só inicia em um checkout limpo da branch `main`; ele fixa a configuração do `.env` estável e compila novamente a fonte da `main` quando o controlador não está rodando. Se já houver um controlador ativo, o launcher confere o commit e o hash do build antes de abrir o painel. Em outra branch ou com código local alterado, ele bloqueia a inicialização. Para desenvolver, use `Abrir NexHost Development.cmd` no checkout de desenvolvimento.
+Para abrir o NexHost estável pela bandeja, use `Abrir NexHost.cmd` na raiz. Esse launcher só inicia em um checkout limpo da branch `main`; ele fixa a configuração do `.env` estável e compila novamente a fonte da `main` quando o controlador não está rodando. Se já houver um controlador ativo, o launcher confere o commit e o hash do build antes de abrir o painel. Em outra branch ou com código local alterado, ele bloqueia a inicialização. Para desenvolver e testar a branch atual com atualização automática, use `Abrir NexHost Development.cmd`.
 
 ## Configuração do Discord
 
@@ -53,7 +53,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o NexHost e rode `npm.cmd run web:token`; isso invalida sess?es existentes. Para desenvolvimento, `npm.cmd run dev` serve a interface em `http://127.0.0.1:5173` e a API em `127.0.0.1:3210`.
+Abra `http://127.0.0.1:3210` no mesmo computador e entre com o token. Para trocar um token esquecido, pare o NexHost e rode `npm.cmd run web:token`; isso invalida sessões existentes. Para desenvolvimento, `Abrir NexHost Development.cmd` (ou `npm.cmd run dev`) usa `.env.development`, `data-development` e a API em `127.0.0.1:3211`; a interface HMR do Vite fica em `http://127.0.0.1:5173`. Alterações web atualizam no navegador sem reiniciar o NexHost; mudanças no backend TypeScript compilam e reiniciam somente a API. Essa reinicialização invalida a sessão web, então talvez seja necessário entrar novamente.
 
 O painel administra cadastros, diretórios autorizados, manutenção, consulta de jogadores, auditoria e estado do Discord. Os cadastros são compartilhados com CLI e bot; valores secretos não são devolvidos à interface.
 
@@ -67,7 +67,15 @@ Um cadastro pode conter até 16 perfis de mundo. Cada perfil armazena um nome, o
 
 Gerentes e administradores podem criar uma cópia local pelo comando Discord `/backup` ou pelo botão **Gerenciar backups** na página de servidores. A janela mostra o progresso e lista as cópias agrupadas por mundo, independentemente do mundo selecionado para iniciar. O servidor precisa estar confirmado como offline e sem processo gerenciado. O NexHost arquiva somente a pasta de save em `DATA_DIR/backups/servers/<servidor>/<perfil>`. Para cada mundo, a página permite configurar de 2 a 50 cópias e intervalo de 0 a 168 horas; o padrão permanece em 2 cópias e 6 horas, e intervalo 0 desativa a espera. Reduzir o limite não remove arquivos na hora: a retenção é aplicada depois de uma nova cópia validada. **Liberar backup imediato** concede uma única exceção ao intervalo; ela só é consumida se a cópia terminar com sucesso. O Discord atualiza a resposta privada durante a operação e `/backups` lista as cópias disponíveis. Os arquivos e caminhos locais não são enviados ao Discord nem expostos no painel.
 
-O botão **Restaurar** do painel e o comando Discord `/restore` oferecem a recuperação das cópias listadas. A restauração só é aceita com o servidor confirmado offline, valida integridade e caminhos do arquivo, extrai primeiro em uma pasta temporária e preserva automaticamente o save atual como cópia de segurança antes da substituição. Em falha na instalação, o NexHost tenta recolocar o save anterior e mantém a pasta de recuperação se não conseguir. O limite de duas cópias por mundo também se aplica às cópias de segurança automáticas; durante a restauração, a cópia escolhida e a cópia de segurança recém-criada ficam protegidas.
+O botão **Restaurar** do painel e o comando Discord `/restore` oferecem a recuperação das cópias listadas. A restauração só é aceita com o servidor confirmado offline e valida integridade e caminhos do arquivo. No painel, a opção de criar uma cópia de segurança do save atual vem marcada; no Discord, escolha entre restaurar com ou sem essa cópia. Sem ela, uma restauração concluída não poderá ser desfeita sem outro backup. Em falha na instalação, o NexHost tenta recolocar o save anterior e mantém a pasta de recuperação se não conseguir. Durante a restauração, a cópia escolhida e a cópia de segurança recém-criada ficam protegidas da retenção.
+
+Os backups podem receber um nome personalizado ao serem criados no painel ou pelo comando `/backup`; depois, podem ser renomeados no painel ou com `/backup-rename`. O nome fica nos metadados do banco: renomear não altera o ZIP, seu caminho nem seu hash. Backups existentes sem nome personalizado continuam identificados pelo mundo e pela data.
+
+O painel de backups e o comando `/backups` também mostram, por mundo, a última cópia restaurada e quando ela foi criada e aplicada. Esse registro identifica a origem conhecida do save; o mundo pode ter mudado depois que o servidor voltou a rodar. A origem permanece visível mesmo se o arquivo for removido pela retenção.
+
+Backups também podem ser fixados na janela **Gerenciar backups** ou com `/backup-pin`. Um backup fixado fica fora do limite de retenção e não pode ser excluído manualmente enquanto estiver fixado. Ao liberar a fixação, ele volta a participar da retenção normal.
+
+Na página **Notificações**, administradores podem registrar lembretes de configuração para um servidor inteiro ou para um mundo específico. O NexHost apresenta os lembretes antes da inicialização e depois de um desligamento confirmado, tanto na web quanto na resposta do Discord; eles não bloqueiam o servidor e permanecem pendentes até serem marcados como concluídos.
 
 Cada perfil precisa ter `saveDirectory` configurado para permitir backup. O caminho deve estar dentro de `ALLOWED_SERVER_ROOTS`; links simbólicos e saves vazios são recusados. O NexHost não inicia, para ou altera o servidor para criar o backup.
 

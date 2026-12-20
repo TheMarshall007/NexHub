@@ -374,12 +374,17 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
 
   app.post("/api/servers/:id/backups", { preHandler: adminPreHandler }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
-    const body = z.object({ profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/) }).safeParse(request.body);
+    const body = z
+      .object({
+        profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/),
+        displayName: z.string().max(80).nullable().optional(),
+      })
+      .safeParse(request.body);
     if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
     if (!body.success) return invalid(reply, "Mundo inválido.");
     try {
       const result = await options.processManager.withOfflineServerLock(id, () =>
-        options.backupService.create(id, body.data.profileId, "local-web"),
+        options.backupService.create(id, body.data.profileId, "local-web", undefined, body.data.displayName),
       );
       return reply.code(201).send({
         backup: options.backupService.list(id).find((item) => item.id === result.backup.id),
@@ -394,14 +399,100 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
   app.post("/api/servers/:id/backups/:backupId/restore", { preHandler: adminPreHandler }, async (request, reply) => {
     const { id, backupId } = request.params as { id: string; backupId: string };
     if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    const body = z.object({ createSafetyBackup: z.boolean().default(true) }).safeParse(request.body ?? {});
+    if (!body.success) return invalid(reply, "Opção de cópia de segurança inválida.");
     try {
       const result = await options.processManager.withOfflineServerLock(id, () =>
-        options.backupService.restore(id, backupId, "local-web"),
+        options.backupService.restore(id, backupId, "local-web", undefined, body.data.createSafetyBackup),
       );
       return { backup: result.backup, safetyBackup: result.safetyBackup, warning: result.warning };
     } catch (error) {
       return invalid(reply, error instanceof Error ? error.message : "Restauração falhou.", 409);
     }
+  });
+
+  app.patch("/api/servers/:id/backups/:backupId/name", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, backupId } = request.params as { id: string; backupId: string };
+    if (!serverId.test(id)) return invalid(reply, "Invalid server ID.");
+    const body = z.object({ displayName: z.string().max(80).nullable() }).safeParse(request.body);
+    if (!body.success) return invalid(reply, "Nome de backup inválido.");
+    try {
+      return { backup: options.backupService.rename(id, backupId, body.data.displayName, "local-web") };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Não foi possível renomear o backup.", 409);
+    }
+  });
+
+  app.post("/api/servers/:id/backups/:backupId/pin", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, backupId } = request.params as { id: string; backupId: string };
+    if (!serverId.test(id)) return invalid(reply, "Identificador de servidor inválido.");
+    const body = z.object({ pinned: z.boolean() }).safeParse(request.body);
+    if (!body.success) return invalid(reply, "Opção de fixação inválida.");
+    try {
+      return { backup: options.backupService.pin(id, backupId, body.data.pinned, "local-web") };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Não foi possível fixar o backup.", 409);
+    }
+  });
+
+  app.delete("/api/servers/:id/backups/:backupId", { preHandler: adminPreHandler }, async (request, reply) => {
+    const { id, backupId } = request.params as { id: string; backupId: string };
+    if (!serverId.test(id)) return invalid(reply, "Identificador de servidor inválido.");
+    try {
+      await options.backupService.delete(id, backupId, "local-web");
+      return { deleted: true };
+    } catch (error) {
+      return invalid(reply, error instanceof Error ? error.message : "Não foi possível excluir o backup.", 409);
+    }
+  });
+
+  app.get("/api/reminders", { preHandler: adminPreHandler }, async () => ({
+    reminders: options.repository.listReminders().map((reminder) => {
+      const server = options.repository.get(reminder.serverId);
+      return {
+        ...reminder,
+        serverName: server?.name ?? "Servidor removido",
+        profileName: server?.profiles.find((profile) => profile.id === reminder.profileId)?.name ?? null,
+      };
+    }),
+  }));
+
+  app.post("/api/reminders", { preHandler: adminPreHandler }, async (request, reply) => {
+    const body = z
+      .object({
+        serverId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,47}$/),
+        profileId: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,79}$/).nullable(),
+        message: z.string().trim().min(1).max(500),
+      })
+      .safeParse(request.body);
+    if (!body.success) return invalid(reply, "Preencha um lembrete válido de até 500 caracteres.");
+    const server = options.repository.get(body.data.serverId);
+    if (!server) return invalid(reply, "Servidor não encontrado.", 404);
+    if (body.data.profileId && !server.profiles.some((profile) => profile.id === body.data.profileId))
+      return invalid(reply, "Mundo não encontrado neste servidor.", 404);
+    const id = crypto.randomUUID();
+    options.repository.addReminder({
+      id,
+      serverId: server.id,
+      profileId: body.data.profileId,
+      message: body.data.message,
+      createdBy: "local-web",
+    });
+    options.repository.audit("server.reminder.created", server.id, "local-web", {
+      reminderId: id,
+      profileId: body.data.profileId,
+    });
+    return reply.code(201).send({ reminder: options.repository.listReminders(server.id, false).find((item) => item.id === id) });
+  });
+
+  app.patch("/api/reminders/:id/complete", { preHandler: adminPreHandler }, async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return invalid(reply, "Identificador de lembrete inválido.");
+    const reminder = options.repository.listReminders().find((item) => item.id === id);
+    if (!reminder) return invalid(reply, "Lembrete não encontrado.", 404);
+    if (!options.repository.completeReminder(id, "local-web")) return invalid(reply, "Lembrete já concluído.", 409);
+    options.repository.audit("server.reminder.completed", reminder.serverId, "local-web", { reminderId: id });
+    return { completed: true };
   });
 
   for (const action of ["start", "stop", "restart"] as const) {
@@ -424,14 +515,23 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
       const requestedProfile = body?.success
         ? server.profiles.find((profile) => profile.id === body.data.profileId)
         : undefined;
+      const reminderProfileId =
+        action === "start"
+          ? requestedProfile?.id ?? server.profiles[0]?.id
+          : options.repository.getManagedProcess(server.id)?.profileId;
       const operationId = notificationService.begin(server, action, "web", "local-web", requestedProfile?.name);
       try {
         if (action === "start") {
+          notificationService.remind(server, reminderProfileId, "antes da inicialização");
           await options.processManager.start(server, "local-web", body!.success ? body!.data.profileId : undefined);
         } else if (action === "stop") await options.processManager.stop(server, "local-web");
         else await options.processManager.restart(server, "local-web");
         const finalState = options.repository.get(id)?.state;
         const success = action === "stop" ? finalState === "OFFLINE" : finalState === "ONLINE";
+        if (action === "stop" && success)
+          notificationService.remind(server, reminderProfileId, "após desligar");
+        if (action === "restart" && success)
+          notificationService.remind(server, reminderProfileId, "antes da inicialização");
         notificationService.finish(
           operationId,
           success ? "success" : "unconfirmed",
@@ -516,13 +616,15 @@ export async function buildAdminApi(options: AdminApiOptions): Promise<FastifyIn
       },
   );
   app.post("/api/discord/register", { preHandler: adminPreHandler }, async (request, reply) => {
-    if (!options.registerDiscordCommands) return invalid(reply, "Registro de comandos Discord não está disponível.", 503);
+    if (!options.registerDiscordCommands)
+      return invalid(reply, "Registro de comandos Discord não está disponível.", 503);
     try {
       await options.registerDiscordCommands();
       options.repository.audit("web.discord.commands.registered", null, "local-web");
       return { discord: options.discordStatus?.() };
     } catch {
-      const safeMessage = "O Discord recusou o registro. Confira as credenciais da aplicação, o servidor e as permissões do bot.";
+      const safeMessage =
+        "O Discord recusou o registro. Confira as credenciais da aplicação, o servidor e as permissões do bot.";
       options.repository.audit("web.discord.commands.registration_failed", null, "local-web", {
         message: "Discord command registration failed",
       });
