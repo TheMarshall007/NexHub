@@ -1231,6 +1231,7 @@ function App() {
   const [logs, setLogs] = useState<Awaited<ReturnType<typeof api.logs>>>();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [reminderPromptIds, setReminderPromptIds] = useState<string[]>([]);
   const [reminderServerId, setReminderServerId] = useState("");
   const [reminderProfileId, setReminderProfileId] = useState("");
   const [reminderMessage, setReminderMessage] = useState("");
@@ -1323,6 +1324,20 @@ function App() {
           ) ||
             item.action.startsWith("Permiss\u00e3o negada")),
       );
+      const reminderEvents = unseen.filter((item) => item.action.startsWith("Lembrete"));
+      if (reminderEvents.length) {
+        const pending = (await api.reminders()).reminders.filter((item) => !item.completedAt);
+        setReminders(pending);
+        setReminderPromptIds((current) => {
+          const next = [...current];
+          for (const event of reminderEvents) {
+            for (const reminder of pending.filter((item) => item.serverId === event.serverId && (!event.profileName || item.profileName === event.profileName))) {
+              if (!next.includes(reminder.id)) next.push(reminder.id);
+            }
+          }
+          return next;
+        });
+      }
       if (arrivals.length) {
         setNotificationToasts((current) =>
           [
@@ -1530,6 +1545,7 @@ function App() {
       setReminders((current) => current.map((item) =>
         item.id === reminder.id ? { ...item, completedAt: new Date().toISOString(), completedBy: "local-web" } : item,
       ));
+      setReminderPromptIds((current) => current.filter((id) => id !== reminder.id));
       showToast("Lembrete concluído.");
     } catch (error) {
       showToast(error, true);
@@ -1598,11 +1614,25 @@ function App() {
     );
   if (!authenticated) return <LoginScreen onLogin={afterLogin} />;
   const servers = overview?.servers ?? [];
+  const activeReminderPrompt = reminders.find((item) => reminderPromptIds[0] === item.id);
   const online = servers.filter((server) => ["ONLINE", "RUNNING"].includes(server.state)).length;
   const discord = overview?.discord ?? { configured: false, connected: false, user: null };
 
   return (
     <div className="app-shell">
+      {activeReminderPrompt && (
+        <div className="reminder-modal-backdrop" role="presentation">
+          <section className="reminder-modal" role="alertdialog" aria-modal="true" aria-labelledby="reminder-modal-title">
+            <p className="eyebrow">LEMBRETE PENDENTE</p>
+            <h2 id="reminder-modal-title">{activeReminderPrompt.serverName}{activeReminderPrompt.profileName ? ` · ${activeReminderPrompt.profileName}` : ""}</h2>
+            <p>{activeReminderPrompt.message}</p>
+            <div className="reminder-modal-actions">
+              <Button onClick={() => setReminderPromptIds((current) => current.slice(1))}>Fechar</Button>
+              <Button variant="primary" onClick={() => void finishReminder(activeReminderPrompt)}>Confirmar, já fiz</Button>
+            </div>
+          </section>
+        </div>
+      )}
       {mobileNav && <button className="nav-scrim" aria-label="Fechar navegação" onClick={() => setMobileNav(false)} />}
       <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
         <div className="brand">

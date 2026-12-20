@@ -1140,6 +1140,41 @@ textarea:focus-visible {
   gap: 14px;
   margin-bottom: 14px;
 }
+.reminder-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(3 7 14 / 78%);
+  backdrop-filter: blur(5px);
+}
+.reminder-modal {
+  width: min(520px, 100%);
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.reminder-modal h2 {
+  margin: 8px 0 14px;
+}
+.reminder-modal > p:not(.eyebrow) {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.reminder-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+}
 .reminder-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
