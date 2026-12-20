@@ -1,6 +1,10 @@
-import "dotenv/config";
+import { config as loadDotenv } from "dotenv";
 import path from "node:path";
 import { z } from "zod";
+import { applyDotenvValues } from "./config/environment.js";
+
+const dotenvResult = loadDotenv({ path: process.env["DOTENV_CONFIG_PATH"] || ".env" });
+applyDotenvValues(dotenvResult.parsed);
 
 const optionalEnvironmentString = z.preprocess(
   (value) => (value === "" ? undefined : value),
